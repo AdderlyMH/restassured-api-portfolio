@@ -1,0 +1,267 @@
+### Orders API — IntelliJ HTTP Client requests
+# Select the "local" environment (docs/http-client.env.json) and start the stack with: docker compose up -d --build
+# Requests are ordered so captured ids flow forward; run the whole file top to bottom.
+
+### Health (public)
+GET {{baseUrl}}/actuator/health
+
+> {%
+    client.test("health is UP", () => client.assert(response.body.status === "UP"));
+%}
+
+### OpenAPI document (public) — Swagger UI: {{baseUrl}}/swagger-ui.html
+GET {{baseUrl}}/v3/api-docs
+
+### Unauthenticated request -> 401 problem detail
+GET {{baseUrl}}/orders
+
+> {%
+    client.test("401", () => client.assert(response.status === 401));
+%}
+
+########################################  Customers
+
+### Create customer (admin) -> 201
+POST {{baseUrl}}/customers
+Authorization: Basic {{adminUser}} {{adminPassword}}
+Content-Type: application/json
+
+{
+  "name": "Carol White",
+  "email": "carol.{{$random.alphanumeric(6)}}@example.com"
+}
+
+> {%
+    client.test("201", () => client.assert(response.status === 201));
+    client.global.set("customerId", response.body.id);
+%}
+
+### Create customer with invalid data -> 400 with field errors
+POST {{baseUrl}}/customers
+Authorization: Basic {{adminUser}} {{adminPassword}}
+Content-Type: application/json
+
+{
+  "name": "",
+  "email": "not-an-email",
+  "username": "Bad Name"
+}
+
+### Create customer with duplicate email -> 409
+POST {{baseUrl}}/customers
+Authorization: Basic {{adminUser}} {{adminPassword}}
+Content-Type: application/json
+
+{
+  "name": "Alice Again",
+  "email": "alice@example.com"
+}
+
+### Create customer as a customer -> 403
+POST {{baseUrl}}/customers
+Authorization: Basic {{customerUser}} {{customerPassword}}
+Content-Type: application/json
+
+{
+  "name": "Mallory",
+  "email": "mallory@example.com"
+}
+
+### List customers (admin), paged and sorted
+GET {{baseUrl}}/customers?page=0&size=10&sort=name,asc
+Authorization: Basic {{adminUser}} {{adminPassword}}
+
+### Get customer by id (admin)
+GET {{baseUrl}}/customers/{{customerId}}
+Authorization: Basic {{adminUser}} {{adminPassword}}
+
+### Current user's customer profile (alice)
+GET {{baseUrl}}/customers/me
+Authorization: Basic {{customerUser}} {{customerPassword}}
+
+> {%
+    client.global.set("aliceCustomerId", response.body.id);
+%}
+
+### Customer reading another customer -> 404
+GET {{baseUrl}}/customers/{{customerId}}
+Authorization: Basic {{customerUser}} {{customerPassword}}
+
+########################################  Products
+
+### Create product (admin) -> 201
+POST {{baseUrl}}/products
+Authorization: Basic {{adminUser}} {{adminPassword}}
+Content-Type: application/json
+
+{
+  "sku": "DK-{{$random.integer(1000, 9999)}}",
+  "name": "Standing Desk",
+  "price": 499.00,
+  "stock": 2
+}
+
+> {%
+    client.test("201", () => client.assert(response.status === 201));
+    client.global.set("productId", response.body.id);
+%}
+
+### Create product with invalid data -> 400
+POST {{baseUrl}}/products
+Authorization: Basic {{adminUser}} {{adminPassword}}
+Content-Type: application/json
+
+{
+  "sku": "bad sku",
+  "name": "",
+  "price": 0,
+  "stock": -1
+}
+
+### List products, paged and sorted by price descending
+GET {{baseUrl}}/products?page=0&size=5&sort=price,desc
+Authorization: Basic {{customerUser}} {{customerPassword}}
+
+### Get product by id
+GET {{baseUrl}}/products/{{productId}}
+Authorization: Basic {{customerUser}} {{customerPassword}}
+
+### Unknown product -> 404
+GET {{baseUrl}}/products/999999
+Authorization: Basic {{customerUser}} {{customerPassword}}
+
+########################################  Orders
+
+### Create order as alice (customerId inferred) -> 201, stock decremented
+POST {{baseUrl}}/orders
+Authorization: Basic {{customerUser}} {{customerPassword}}
+Content-Type: application/json
+
+{
+  "items": [
+    { "productId": {{productId}}, "quantity": 1 }
+  ]
+}
+
+> {%
+    client.test("201", () => client.assert(response.status === 201));
+    client.global.set("orderId", response.body.id);
+%}
+
+### Create order with more than available stock -> 409 insufficient-stock
+POST {{baseUrl}}/orders
+Authorization: Basic {{customerUser}} {{customerPassword}}
+Content-Type: application/json
+
+{
+  "items": [
+    { "productId": {{productId}}, "quantity": 100 }
+  ]
+}
+
+> {%
+    client.test("409", () => client.assert(response.status === 409));
+%}
+
+### Create order as admin for a given customer -> 201
+POST {{baseUrl}}/orders
+Authorization: Basic {{adminUser}} {{adminPassword}}
+Content-Type: application/json
+
+{
+  "customerId": {{customerId}},
+  "items": [
+    { "productId": 2, "quantity": 1 },
+    { "productId": 1, "quantity": 1 }
+  ]
+}
+
+> {%
+    client.global.set("adminOrderId", response.body.id);
+%}
+
+### Create order with invalid body -> 400
+POST {{baseUrl}}/orders
+Authorization: Basic {{customerUser}} {{customerPassword}}
+Content-Type: application/json
+
+{
+  "items": [
+    { "productId": null, "quantity": 0 }
+  ]
+}
+
+### Get order by id
+GET {{baseUrl}}/orders/{{orderId}}
+Authorization: Basic {{customerUser}} {{customerPassword}}
+
+### Customer reading someone else's order -> 404
+GET {{baseUrl}}/orders/{{adminOrderId}}
+Authorization: Basic {{customerUser}} {{customerPassword}}
+
+### List orders as alice (only her own), newest first by default
+GET {{baseUrl}}/orders
+Authorization: Basic {{customerUser}} {{customerPassword}}
+
+### List orders as admin, filtered by status, paged and sorted
+GET {{baseUrl}}/orders?status=CREATED&page=0&size=10&sort=total,desc
+Authorization: Basic {{adminUser}} {{adminPassword}}
+
+### Unknown status filter -> 400
+GET {{baseUrl}}/orders?status=LOST
+Authorization: Basic {{adminUser}} {{adminPassword}}
+
+### Unknown sort property -> 400
+GET {{baseUrl}}/orders?sort=nope,asc
+Authorization: Basic {{adminUser}} {{adminPassword}}
+
+### PATCH status as customer -> 403
+PATCH {{baseUrl}}/orders/{{orderId}}/status
+Authorization: Basic {{customerUser}} {{customerPassword}}
+Content-Type: application/json
+
+{ "status": "PAID" }
+
+### PATCH invalid transition CREATED -> SHIPPED -> 409
+PATCH {{baseUrl}}/orders/{{orderId}}/status
+Authorization: Basic {{adminUser}} {{adminPassword}}
+Content-Type: application/json
+
+{ "status": "SHIPPED" }
+
+### PATCH CREATED -> PAID (admin)
+PATCH {{baseUrl}}/orders/{{orderId}}/status
+Authorization: Basic {{adminUser}} {{adminPassword}}
+Content-Type: application/json
+
+{ "status": "PAID" }
+
+### Cancel order (PAID -> CANCELLED) as owner; stock restored
+POST {{baseUrl}}/orders/{{orderId}}/cancel
+Authorization: Basic {{customerUser}} {{customerPassword}}
+
+> {%
+    client.test("cancelled", () => client.assert(response.body.status === "CANCELLED"));
+%}
+
+### Cancel again -> 409 (CANCELLED is final)
+POST {{baseUrl}}/orders/{{orderId}}/cancel
+Authorization: Basic {{customerUser}} {{customerPassword}}
+
+### Admin order: CREATED -> PAID -> SHIPPED
+PATCH {{baseUrl}}/orders/{{adminOrderId}}/status
+Authorization: Basic {{adminUser}} {{adminPassword}}
+Content-Type: application/json
+
+{ "status": "PAID" }
+
+###
+PATCH {{baseUrl}}/orders/{{adminOrderId}}/status
+Authorization: Basic {{adminUser}} {{adminPassword}}
+Content-Type: application/json
+
+{ "status": "SHIPPED" }
+
+### Cancel a shipped order -> 409
+POST {{baseUrl}}/orders/{{adminOrderId}}/cancel
+Authorization: Basic {{adminUser}} {{adminPassword}}

@@ -37,3 +37,26 @@ build/
 
 ### Mac OS ###
 .DS_Store
+
+### IntelliJ IDEA (extra) ###
+.idea/workspace.xml
+.idea/shelf/
+.idea/httpRequests/
+.idea/dataSources/
+.idea/dataSources.local.xml
+out/
+
+### Maven ###
+.mvn/wrapper/maven-wrapper.jar
+.mvn/timing.properties
+.flattened-pom.xml
+dependency-reduced-pom.xml
+
+### HTTP Client private env ###
+http-client.private.env.json
+
+### Logs / env / OS ###
+*.log
+logs/
+.env
+Thumbs.db
