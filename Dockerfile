@@ -10,7 +10,9 @@ COPY .mvn .mvn
 COPY pom.xml ./
 COPY test-support/pom.xml test-support/
 COPY orders-api/pom.xml orders-api/
-# Every module the root pom lists must exist, even ones not built here (api-tests is behind -Papi-tests)
+# Every module the root pom lists must exist, even ones not built here
+# (shipping-consumer is a contract-test consumer; api-tests is behind -Papi-tests)
+COPY shipping-consumer/pom.xml shipping-consumer/
 COPY api-tests/pom.xml api-tests/
 RUN sed -i 's/\r$//' mvnw && chmod +x mvnw
 RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -q -pl orders-api -am dependency:go-offline -DskipTests || true

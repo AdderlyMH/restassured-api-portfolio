@@ -16,6 +16,11 @@
 
     <properties>
         <spring-boot.run.skip>false</spring-boot.run.skip>
+        <!-- Pact 4.7.7 (provider verification, test scope) is built against Groovy 4.0.33; the Boot 4.2 parent
+             manages 5.1.3. Nothing in main uses Groovy, so the pin only affects the test classpath. -->
+        <groovy.version>4.0.33</groovy.version>
+        <!-- Pacts verified by OrdersApiPactVerificationTest; override with -Dpact.folder=... -->
+        <pact.folder>${project.basedir}/../shipping-consumer/target/pacts</pact.folder>
     </properties>
 
     <dependencies>
@@ -78,6 +83,11 @@
             <artifactId>test-support</artifactId>
             <scope>test</scope>
         </dependency>
+        <dependency>
+            <groupId>au.com.dius.pact.provider</groupId>
+            <artifactId>spring7</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -86,6 +96,18 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <!-- Default: everything but "pact"; profile contract-tests: only "pact" (see the root pom) -->
+                    <groups>${orders-api.test.groups}</groups>
+                    <excludedGroups>${orders-api.test.excludedGroups}</excludedGroups>
+                    <systemPropertyVariables>
+                        <pact.folder>${pact.folder}</pact.folder>
+                    </systemPropertyVariables>
+                </configuration>
             </plugin>
         </plugins>
     </build>

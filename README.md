@@ -4,13 +4,15 @@
 [![Nightly](https://github.com/AdderlyMH/restassured-api-portfolio/actions/workflows/nightly.yml/badge.svg?branch=main)](https://github.com/AdderlyMH/restassured-api-portfolio/actions/workflows/nightly.yml)
 [![Allure report](https://img.shields.io/badge/Allure-report-orange)](https://adderlymh.github.io/restassured-api-portfolio/)
 
-A Spring Boot orders service and a black-box REST Assured test suite that exercises it purely over HTTP.
+A Spring Boot orders service, a black-box REST Assured test suite that exercises it purely over HTTP, and
+consumer-driven contract tests (Pact) between it and a shipping consumer.
 
-| Module         | What it is |
-|----------------|------------|
-| `orders-api`   | Spring Boot 4 / Java 25 service: customers, products with stock, orders with a status lifecycle, on PostgreSQL 18. HTTP Basic security, RFC 9457 problem details. |
-| `test-support` | Spring test infrastructure (Testcontainers `@ServiceConnection`) used by orders-api's own tests. |
-| `api-tests`    | REST Assured 7 + JUnit 6 + Allure suite against the running API (Maven profile `api-tests`). |
+| Module              | What it is |
+|---------------------|------------|
+| `orders-api`        | Spring Boot 4 / Java 25 service: customers, products with stock, orders with a status lifecycle, on PostgreSQL 18. HTTP Basic security, RFC 9457 problem details. |
+| `test-support`      | Spring test infrastructure (Testcontainers `@ServiceConnection`) used by orders-api's own tests. |
+| `shipping-consumer` | Plain Java client of orders-api (no Spring) for a shipping service; its Pact tests record the contract orders-api must keep. |
+| `api-tests`         | REST Assured 7 + JUnit 6 + Allure suite against the running API (Maven profile `api-tests`). |
 
 ## Prerequisites
 
@@ -92,15 +94,65 @@ api-tests/src/test/resources/
   logging.properties                  prints the random-order seed
 ```
 
+## Contract tests
+
+The api-tests prove that orders-api behaves as specified; they cannot tell which of that behaviour a client
+actually relies on. Consumer-driven contracts close that gap: `shipping-consumer` (a plain Java client a shipping
+service would use) records, with [Pact JVM](https://docs.pact.io/implementation_guides/jvm) 4.7.7, exactly the
+requests it sends and the response fields it reads. orders-api then replays that pact against itself on every
+PR. Renaming or dropping a field shipping reads (for example `customerId`) fails the provider verification even
+though orders-api's own tests may still pass; adding fields, or changing ones nobody reads, does not.
+
+- Consumer `shipping-service`, provider `orders-api`, Pact specification V4. The client is a tolerant reader: it
+  models only `id`, `customerId`, `status`, `total`, `items[productId, sku, quantity]` and the page fields.
+- Bodies use type/regex matchers; only status codes, order status values and problem type URIs are exact.
+- Shipping needs an ADMIN user, but the pact holds no real credentials: `Authorization` is matched by the regex
+  `Basic .+` with a `shipping:placeholder` example, and the provider test swaps in the real admin credentials.
+- The provider test boots the real application on a random port (security filter chain, `GlobalExceptionHandler`)
+  on a Testcontainers PostgreSQL 18 with the Flyway schema and seed. Provider states create a fresh customer,
+  product and order per interaction; seeded rows are never modified.
+
+| # | Provider state | Request | Expected response |
+|---|----------------|---------|-------------------|
+| a | paid orders exist | `GET /orders?status=PAID&page=0&size=20` | 200, page whose `content` are orders with status `PAID` |
+| b | a PAID order exists | `GET /orders/{orderId}` (id injected by the provider state) | 200, order with status `PAID` |
+| c | no order with id 999999 exists | `GET /orders/999999` | 404 `application/problem+json`, type `…/problems/not-found` |
+| d | a PAID order exists | `PATCH /orders/{orderId}/status` `{"status":"SHIPPED"}` | 200, order with status `SHIPPED` |
+| e | a CREATED order exists | `PATCH /orders/{orderId}/status` `{"status":"SHIPPED"}` | 409 `application/problem+json`, type `…/problems/invalid-status-transition`, `currentStatus` `CREATED` |
+
+```mermaid
+flowchart LR
+    C["shipping-consumer tests<br/>(OrdersClient, JUnit 5 + Pact)"] -->|HTTP| M["Pact mock server"]
+    M --> P["pact file<br/>shipping-consumer/target/pacts<br/>(CI artifact: pacts)"]
+    P --> V["orders-api verification<br/>Spring Boot on a random port<br/>Testcontainers Postgres<br/>provider states"]
+    V --> K["contract-tests check<br/>on the PR"]
+```
+
+```powershell
+# Plain build: the consumer tests run and write the pact (fast, no Docker); orders-api skips the verification
+.\mvnw.cmd verify
+
+# Consumer tests, then the provider verification only (Docker must be running)
+.\mvnw.cmd -Pcontract-tests -pl shipping-consumer,orders-api -am verify
+
+# Verify pacts from another folder
+.\mvnw.cmd -Pcontract-tests -pl orders-api -am verify "-Dpact.folder=C:/path/to/pacts"
+```
+
+The pact (`shipping-consumer/target/pacts/shipping-service-orders-api.json`) is a build output, not committed.
+The verification fails with a clear message if the pact folder is missing or empty, never passes silently.
+
 ## CI
 
 GitHub Actions, on `ubuntu-latest` with JDK 25 (Temurin) and the Maven Wrapper:
 
-- **Every PR and push to `main`** ([`ci.yml`](.github/workflows/ci.yml)): two parallel jobs, both required
-  checks on `main`. `build` runs `./mvnw verify` (orders-api unit, slice and Testcontainers tests);
-  `api-tests` builds `orders-api:local` with BuildKit and runs the full API suite in containers mode. Test
-  results appear as checks, Surefire reports and Allure results are kept as artifacts for 7 days, and the job
-  summary shows the random-order seed with the command to replay it. Outdated PR runs are cancelled.
+- **Every PR and push to `main`** ([`ci.yml`](.github/workflows/ci.yml)): three parallel jobs, all required
+  checks on `main`. `build` runs `./mvnw verify` (orders-api unit, slice and Testcontainers tests, plus the
+  shipping-consumer pact tests); `api-tests` builds `orders-api:local` with BuildKit and runs the full API suite
+  in containers mode; `contract-tests` writes the pact and verifies it against orders-api, keeps the pact as the
+  artifact `pacts` and lists the verified interactions in the job summary. Test results appear as checks,
+  Surefire reports and Allure results are kept as artifacts for 7 days, and the api-tests summary shows the
+  random-order seed with the command to replay it. Outdated PR runs are cancelled.
 - **Nightly at 06:00 UTC** ([`nightly.yml`](.github/workflows/nightly.yml), also runnable by hand):
   `regression` runs the full suite in containers mode; `compose` runs it against `docker compose up` with
   `BASE_URL` and fails if the row counts of the compose database change. The `regression` results become an
