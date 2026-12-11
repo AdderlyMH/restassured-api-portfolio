@@ -1,0 +1,11 @@
+[
+  { "name": "single", "quantities": [1] },
+  { "name": "single-bulk", "quantities": [5] },
+  { "name": "single-few", "quantities": [3] },
+  { "name": "pair", "quantities": [2, 1] },
+  { "name": "pair-bulk", "quantities": [4, 5] },
+  { "name": "pair-mixed", "quantities": [1, 3] },
+  { "name": "basket", "quantities": [1, 2, 3] },
+  { "name": "basket-small", "quantities": [1, 1, 1] },
+  { "name": "basket-bulk", "quantities": [5, 4, 2] }
+]

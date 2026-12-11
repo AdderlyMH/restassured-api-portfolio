@@ -1,7 +1,7 @@
 # restassured-api-portfolio
 
 API portfolio repo: Spring Boot services plus black-box REST Assured API test suites against them, and
-consumer-driven contract tests (Pact) between orders-api and a shipping consumer.
+consumer-driven contract tests (Pact) between orders-api and a shipping consumer, and k6 performance tests.
 GitHub: `AdderlyMH/restassured-api-portfolio`, default branch `main`.
 
 ## Ground rules
@@ -49,6 +49,7 @@ Spring Data's `PropertyReferenceException` is in `org.springframework.data.core`
 | `shipping-consumer` | Pact consumer "shipping-service": plain Java client of orders-api (`java.net.http.HttpClient` + Jackson 3, package `org.example.shipping`). **No Spring, no test-support.** In the default reactor and **must stay listed before `orders-api`** in the root pom: its tests write the pact orders-api verifies in the same build (orders-api does not depend on it, so declaration order is the only thing that orders them; avoid `-T`). |
 | `orders-api`    | Spring Boot orders service: customers, products (with stock), orders and order items on PostgreSQL. |
 | `api-tests`     | Black-box REST Assured suite against orders-api over HTTP only. **Behind the Maven profile `api-tests`** (not in the default reactor). Test scope only; must not depend on `test-support` or any Spring artifact. |
+| `perf-tests/`   | k6 performance tests (plain JavaScript, **not a Maven module**, not in the root pom or the Dockerfile). k6 2.4.0 (local install from the .msi, on PATH). |
 
 ### api-tests at a glance
 
@@ -141,6 +142,47 @@ Spring Data's `PropertyReferenceException` is in `org.springframework.data.core`
   shipping-consumer gets no Groovy, so it needs no pin. Pact's Kotlin 2.3 / JUnit 5.14 / Spring 7.0 are replaced
   by Boot's Kotlin 2.4, JUnit 6.1 and Spring 7.1 and work (JUnit prints a `CloseableResource` deprecation warning).
 
+### Performance tests (k6) at a glance
+
+- Layout: `perf-tests/lib/config.js` (env vars, `thresholds()`, `STEPS`), `lib/http.js` (`getAs`/`postAs(user, path,
+  body, name)`: Basic auth, every request has a `name` tag), `lib/checks.js`, `lib/flow.js` (`createProducts`,
+  `warmUp`, `orderFlow`), `lib/summary.js` (own text summary + JSON; **no remote imports, nothing from jslib.k6.io,
+  no vendored code**), `data/order-profiles.json` (SharedArray: 1–3 lines, quantity 1–5), `scenarios/smoke.js`,
+  `load.js`, `stress.js` (manual only), `ci/job-summary.sh` (Markdown job summary from the JSON, with jq).
+- Flow (one iteration = 3 requests, each in its own `group()`, as alice): `GET /products?size=20` (name
+  `GET /products`), `POST /orders` with distinct random products from setup (`POST /orders`), `GET /orders/{id}`
+  (`GET /orders/{id}`). Checks status, Location, id, status CREATED, total > 0, items length.
+- `setup()` as admin creates 20 products `K6-<run id>-<n>` (price 9.99–99.99, stock 1000000) and warms up; it
+  throws with status and body on any unexpected status (k6 exits 107). Product ids come from setup (a SharedArray
+  is built in the init context and cannot hold them).
+- **Data-pollution rule:** perf runs write orders and products that cannot be deleted (no DELETE endpoint). Never
+  order seeded products. Never run k6 against the stack api-tests uses in BASE_URL mode, nor at the same time as
+  the nightly row-count check. In CI every k6 run gets its own compose stack in its own job, removed with
+  `docker compose down -v`; locally run `docker compose down -v` afterwards.
+- Env vars (`-e NAME=value` or environment): `BASE_URL` (`http://localhost:8080`), `ADMIN_USER`/`ADMIN_PASSWORD`,
+  `ALICE_USER`/`ALICE_PASSWORD` (local defaults), `P95_MS` (500), `ERROR_RATE` (0.01), `LOAD_PEAK` (load.js peak in
+  it/s, integer >= 2, script default 8 = 24 req/s; `nightly.yml` sets `LOAD_PEAK: "5"` (15 req/s) on the k6 step),
+  `RESULTS_DIR`
+  (`perf-tests/results`). Ask the owner before changing the defaults. HTML report: `K6_WEB_DASHBOARD=true`,
+  `K6_WEB_DASHBOARD_EXPORT=perf-tests/results/<scenario>.html` (`K6_WEB_DASHBOARD_PORT=-1` in CI); k6 skips the
+  export for short runs, so nothing may depend on the HTML: the JSON summary is the reliable artifact.
+- Thresholds: `http_req_failed rate<ERROR_RATE` (abortOnFail), `http_req_duration p(95)<P95_MS` overall and per
+  step (`{name:...}`), `checks rate>0.99`; load and stress add `dropped_iterations count==0`. A breach exits 99.
+- Scenarios: smoke `constant-vus` 2 VUs 1 min (sleep 1); load `ramping-arrival-rate` 2→`LOAD_PEAK`/2 it/s (1m),
+  hold `LOAD_PEAK`/2 (3m), →`LOAD_PEAK` (2m), →0 (30s), preAllocatedVUs 50 / maxVUs 300; stress (manual) 2-minute
+  steps at 5, 10, 15, 20, 30, 40, 50, 60 it/s (about 17 minutes if it never aborts; all 300 VUs preallocated), requests tagged `rate:<n>` (transitions `rate:ramp`) with a per-step p95
+  threshold (abortOnFail): the first ✗ step is the ceiling.
+- **Capacity note:** every authenticated request costs about 65 ms of BCrypt CPU (HTTP Basic is verified on every
+  stateless request; `/actuator/health` without auth answers in about 5 ms), which caps the API at roughly 60–120 req/s
+  (stress.js, k6 on the same machine: the recorded run broke at the 20 it/s step, an earlier one held 40 it/s) on
+  the owner's 6C/12T machine and lower on GitHub runners. Load profiles must stay below that: the nightly sets `LOAD_PEAK: "5"`
+  in `nightly.yml` (4 vCPUs shared by API, Postgres and k6; a conservative start) while the script default stays 8;
+  tune it in `nightly.yml`, not the default: raise it once runner numbers exist, lower it if the runner drops iterations. A cheaper password check (cache or lower
+  BCrypt cost) would be a separate orders-api change.
+- `handleSummary` writes `perf-tests/results/<scenario>-summary.json` (`JSON.stringify(data)`) and prints the text
+  summary; `perf-tests/results/` is git-ignored. Run k6 from the repo root (paths are relative to it).
+- k6 2.x reports unhandled promise rejections as script errors: the scripts use synchronous `k6/http` only.
+
 ## CI (GitHub Actions, `.github/workflows/`)
 
 - `ci.yml` (workflow `CI`; pull_request, push to main, workflow_dispatch): jobs `build` (`./mvnw -B -ntp verify`)
@@ -156,6 +198,18 @@ Spring Data's `PropertyReferenceException` is in `org.springframework.data.core`
   request, status) in the job summary via jq. The job id `contract-tests` becomes a required check on main once it
   has run: do not rename it. No Pact Broker yet; a comment in the job describes publishing to PactFlow
   (`PACT_BROKER_BASE_URL`, `PACT_BROKER_TOKEN`) and `can-i-deploy`. `nightly.yml` does not run contract tests.
+- Fourth job `perf-smoke` in `ci.yml`, parallel to the others (timeout 15, `contents: read`): builds `orders-api:local`
+  (same `type=gha` cache), `docker compose up -d --wait --wait-timeout 180 --no-build`, `grafana/setup-k6-action@v1`
+  (k6 2.4.0), then `k6 run perf-tests/scenarios/smoke.js` directly (exit code 99 fails the job). Uploads
+  `perf-tests/results` as `k6-smoke` (7 days), writes the job summary with `perf-tests/ci/job-summary.sh`,
+  `docker compose logs api` on failure, `docker compose down -v` always. **`perf-smoke` is not a required check**
+  (the owner decides after it has run green); do not rename it. A CI-only `P95_MS` is set only if the owner decides.
+- `nightly.yml` job `perf` (parallel to `regression` and `compose`, own runner and stack, timeout 25): `load.js`
+  (`LOAD_PEAK: "5"` set on the step; script default 8) with `continue-on-error`, artifact `k6-load`, job summary, fails at the end if k6 failed. `report` needs
+  `[regression, perf]`, downloads `k6-load` (`continue-on-error`) and, after the Allure report and before
+  `upload-pages-artifact`, copies `load.html` to `api-tests/target/site/allure-maven-plugin/perf/index.html` plus
+  `load-summary.json` (a missing HTML or artifact writes a notice, never fails). k6 report:
+  https://adderlymh.github.io/restassured-api-portfolio/perf/
 - `nightly.yml` (workflow `Nightly`; cron `0 6 * * *` UTC, workflow_dispatch; both only run from main): jobs
   `regression` (containers mode, continues past failures, fails at the end), `compose` (compose stack +
   `-DBASE_URL=http://localhost:8080`, row counts before/after must match), `report` (Allure report with trend
@@ -210,6 +264,18 @@ docker compose build api
 .\mvnw.cmd -pl shipping-consumer test
 .\mvnw.cmd -Pcontract-tests -pl shipping-consumer,orders-api -am verify
 .\mvnw.cmd -Pcontract-tests -pl orders-api -am verify "-Dpact.folder=C:/path/to/pacts"
+
+# k6 performance tests (from the repo root, against a throwaway compose stack; data cannot be deleted)
+docker compose up -d --build
+k6 run perf-tests\scenarios\smoke.js
+k6 run -e P95_MS=1 perf-tests\scenarios\smoke.js      # forced threshold breach: exit code 99
+k6 run perf-tests\scenarios\load.js                   # about 6.5 minutes, peak LOAD_PEAK (script default 8 it/s; nightly uses 5)
+k6 run -e LOAD_PEAK=12 perf-tests\scenarios\load.js
+k6 run perf-tests\scenarios\stress.js                 # manual only, up to ~17 min, aborts at the first step over P95_MS
+# HTML report (k6 web dashboard export)
+New-Item -ItemType Directory -Force perf-tests\results
+$env:K6_WEB_DASHBOARD='true'; $env:K6_WEB_DASHBOARD_EXPORT='perf-tests/results/smoke.html'; k6 run perf-tests\scenarios\smoke.js
+docker compose down -v
 ```
 
 The Dockerfile copies every module's `pom.xml` (including `shipping-consumer` and `api-tests`, which the image
