@@ -222,9 +222,7 @@ jobs:
         uses: mikepenz/action-junit-report@v6
         with:
           check_name: contract-tests results
-          report_paths: |
-            shipping-consumer/target/surefire-reports/TEST-*.xml
-            orders-api/target/surefire-reports/TEST-*.xml
+          report_paths: '**/target/surefire-reports/TEST-*.xml'
           require_tests: true
           detailed_summary: true
 
