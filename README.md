@@ -29,7 +29,9 @@ Black-box tests for all 12 endpoints: happy paths, Bean Validation errors (400 w
 401/403/404 (including 404 rather than 403 for another customer's order), 409 insufficient stock and invalid
 status transitions, the CREATED → PAID → SHIPPED / CANCELLED lifecycle with stock restoration, paging,
 sorting and filtering, and JSON Schema contracts. Responses are deserialised into Java records for
-field-level AssertJ checks; money is compared exactly as `BigDecimal`.
+field-level AssertJ checks; money is compared exactly as `BigDecimal`. Persistence tests (tag `db`) pair API
+calls with plain-JDBC SQL assertions: rows, totals, stock, versions, rollback on 409, no rows on 400,
+concurrent orders never overselling, and SQL-seeded rows read back through the API.
 
 ```powershell
 # 1) Containers mode: the suite starts postgres:18 + orders-api:local itself (Docker only)
@@ -40,8 +42,11 @@ docker compose build api
 docker compose up -d
 .\mvnw.cmd -Papi-tests -pl api-tests -am verify "-DBASE_URL=http://localhost:8080"
 
-# Only the smoke tests (tags: smoke, regression)
+# Only the smoke tests (tags: smoke, regression, db)
 .\mvnw.cmd -Papi-tests -pl api-tests -am verify "-Dgroups=smoke"
+
+# Without the database checks (API only, e.g. when the database is not reachable)
+.\mvnw.cmd -Papi-tests -pl api-tests -am verify "-DBASE_URL=http://localhost:8080" "-DexcludedGroups=db" "-DDB_CHECKS=false"
 
 # Allure report of the last run (downloads the Allure 2 command line; no Node.js)
 .\mvnw.cmd -Papi-tests -pl api-tests allure:serve
@@ -59,14 +64,26 @@ How the suite stays reliable when run in parallel and repeatedly against the sam
 - Shared lists are never asserted by exact totals, only by the ids a test created and by the page envelope's
   internal consistency.
 
+Data strategy (database left as found, no TRUNCATE):
+
+- At startup the suite records max(id) and count(*) of every table plus the seeded products and orders.
+- After the last test it deletes every row above that watermark (orders, products, customers) and fails the
+  build if counts or seeded rows differ. `BASE_URL` mode assumes nobody else writes to the database meanwhile.
+- `-DDB_CHECKS=false` turns this off; add `-DexcludedGroups=db` to skip the SQL-backed tests as well.
+- Class and method order are random; the seed is printed at startup, replay with
+  `-Djunit.jupiter.execution.order.random.seed=<seed>`.
+
 Layout:
 
 ```
 api-tests/src/test/java/org/example/apitests/
-  support/    TestConfig, ApiEnvironment(+Extension), @ApiTest, Specs, TestData, SeedData, Schemas, Users
+  support/    TestConfig, ApiEnvironment(+Extension), TestRun, @ApiTest, Specs, TestData, SeedData, Schemas,
+              Users, Db (JDBC rows/counts/seeding), DbGuard (baseline, cleanup, final check)
   model/      response records (Customer, Product, Order, PageResponse, Problem, ...)
   customers/  products/  orders/      tests
+  persistence/                        API + SQL tests (tag db)
 api-tests/src/test/resources/
   schemas/    customer, product, order, page, problem (JSON Schema 2020-12)
-  junit-platform.properties           parallel classes
+  junit-platform.properties           parallel classes, random class/method order
+  logging.properties                  prints the random-order seed
 ```

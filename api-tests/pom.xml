@@ -58,6 +58,12 @@
             <scope>test</scope>
         </dependency>
         <dependency>
+            <!-- Plain JDBC for verification and cleanup only (support/Db); the API is still tested over HTTP -->
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>io.qameta.allure</groupId>
             <artifactId>allure-junit5</artifactId>
             <scope>test</scope>
@@ -98,9 +104,12 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
                     <!-- -Dgroups=smoke / -DexcludedGroups=... work through Surefire's own user properties;
-                         -DBASE_URL=... is a user property and reaches the forked JVM as a system property -->
+                         -DBASE_URL=..., -DDB_CHECKS=... and -Djunit.jupiter.execution.order.random.seed=... are user
+                         properties and reach the forked JVM as system properties -->
                     <systemPropertyVariables>
                         <allure.results.directory>${project.build.directory}/allure-results</allure.results.directory>
+                        <!-- Prints JUnit's random-order seed (see logging.properties) -->
+                        <java.util.logging.config.file>${project.basedir}/src/test/resources/logging.properties</java.util.logging.config.file>
                     </systemPropertyVariables>
                 </configuration>
             </plugin>

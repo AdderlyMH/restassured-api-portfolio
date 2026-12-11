@@ -50,7 +50,8 @@ Spring Data's `PropertyReferenceException` is in `org.springframework.data.core`
 ### api-tests at a glance
 
 - Layout: `src/test/java/org/example/apitests/` with `support` (infrastructure), `model` (response records),
-  `customers`, `products`, `orders` (tests); JSON Schemas (draft 2020-12) in `src/test/resources/schemas`.
+  `customers`, `products`, `orders`, `persistence` (tests); JSON Schemas (draft 2020-12) in
+  `src/test/resources/schemas`.
 - Target: `BASE_URL` (system property or env var) points at a running API. Without it, `ApiEnvironmentExtension`
   (via `@ApiTest`) starts `postgres:18` + the local image `orders-api:local` on one Testcontainers network,
   once per run; it fails fast if the image is missing (`docker compose build api`). No `ImageFromDockerfile`:
@@ -63,8 +64,27 @@ Spring Data's `PropertyReferenceException` is in `org.springframework.data.core`
 - Data rules: tests create their own customers/products via `TestData` (unique SKU/email/name); anything
   stock-related uses its own product. Never order seeded products (CB-USB has 3 in stock). `SeedData` looks up
   seeded ids (alice, Bob Jones and his PAID order) through the API. Never assert exact totals on shared lists.
-- Classes run in parallel (`junit-platform.properties`), methods within a class sequentially. Every test is
-  tagged `smoke` or `regression`.
+- `Db` (support): plain `java.sql` (`org.postgresql:postgresql`, test scope; no Spring JDBC) for verification,
+  SQL seeding and cleanup only; the API is still tested over HTTP. Connects with `TestConfig.jdbcUrl()`/
+  `dbUsername()`/`dbPassword()`, one short-lived connection per call (thread-safe), fails fast naming the URL.
+  Tables: `customer`, `product`, `orders`, `order_item`. Returns `Db.CustomerRow`/`ProductRow`/`OrderRow`/
+  `OrderItemRow` (NUMERIC -> `BigDecimal`, TIMESTAMPTZ -> `Instant`), count helpers, `insertProduct(...)`.
+  Every query is an Allure step with its result attached.
+- Data strategy: unique data plus a watermark cleanup, never TRUNCATE (BASE_URL mode shares the compose
+  database and its V2 seed). `TestRun` (root store of `ApiEnvironmentExtension`) has `DbGuard` record max(id)/
+  count(*) of the 4 tables and a snapshot of the seeded products (price, stock) and the orders of alice/bob at
+  startup; after the last test it deletes rows above the watermark (orders -> product -> customer; order_item
+  cascades), checks counts and snapshot, stops the containers, then throws: Surefire reports that as a
+  "JUnit Jupiter" failure and `verify` fails. BASE_URL mode assumes nobody else writes to that database
+  during the run. SQL-seeded rows sit above the watermark and are removed the same way.
+- `DB_CHECKS` (system property or env var, default `true`): `false` skips baseline, cleanup and final check;
+  combine with `-DexcludedGroups=db` (every DB-backed test is tagged `db`) so no JDBC connection is opened.
+- Persistence tests: compare DB timestamps (microseconds) with a GET response, not the POST response
+  (nanoseconds). Assert counts only for rows tied to ids/SKUs/emails the test created.
+- Classes run in parallel (`junit-platform.properties`), methods within a class sequentially; class and method
+  order are random. The seed is printed as `[junit] CONFIG: ClassOrderer.Random default seed: N` (via
+  `src/test/resources/logging.properties`); replay with `"-Djunit.jupiter.execution.order.random.seed=N"`.
+  Every test is tagged `smoke` or `regression` (plus `db` if it touches the database).
 - Spring-built 400s (type mismatch such as `?status=LOST`, unreadable body) have no `type`/`instance`; use
   `Specs.problem(400)` for those.
 
@@ -117,6 +137,8 @@ docker compose build api
 .\mvnw.cmd -Papi-tests -pl api-tests -am verify "-Dtest=OrdersApiTest" "-Dsurefire.failIfNoSpecifiedTests=false"
 # Against a running stack (docker compose up -d)
 .\mvnw.cmd -Papi-tests -pl api-tests -am verify "-DBASE_URL=http://localhost:8080"
+# Without any database access (e.g. a remote API): skip db tests and the cleanup/final check
+.\mvnw.cmd -Papi-tests -pl api-tests -am verify "-DBASE_URL=https://..." "-DexcludedGroups=db" "-DDB_CHECKS=false"
 # Allure report from the last run (target/allure-results is cleared at the start of each run)
 .\mvnw.cmd -Papi-tests -pl api-tests allure:serve
 .\mvnw.cmd -Papi-tests -pl api-tests allure:report   # -> api-tests/target/site/allure-maven-plugin/index.html
