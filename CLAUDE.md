@@ -22,11 +22,11 @@ GitHub: `AdderlyMH/restassured-api-portfolio`, default branch `main`.
 | Spring Framework / Security / Data | 7.x / 7.2 / 4.2 (managed by Boot)    |
 | Hibernate ORM        | 7.4 (managed)                                      |
 | Jackson              | 3.x (`tools.jackson.*`, managed)                   |
-| PostgreSQL           | 18 (`postgres:18` image)                           |
+| PostgreSQL           | 18 (`postgres:18.7` in docker-compose.yml; Testcontainers code uses `postgres:18`) |
 | Flyway               | 12.x (managed)                                     |
 | springdoc-openapi    | 3.2.1                                              |
 | Testcontainers       | 2.0.x (managed; artifacts `testcontainers-postgresql`, package `org.testcontainers.postgresql`) |
-| Runtime image        | `eclipse-temurin:25-jre` (build stage `eclipse-temurin:25-jdk`) |
+| Runtime image        | `eclipse-temurin:25.0.5.1_2-jre` + `apt-get upgrade` (build stage `eclipse-temurin:25.0.5.1_2-jdk`); exact tags so Dependabot bumps them |
 | REST Assured         | 7.0.0 (`rest-assured-bom` imported in the root pom; `rest-assured.version` overrides Boot's) |
 | JUnit                | 6.1.x (managed by Boot)                            |
 | Allure               | allure-junit5 / allure-rest-assured 2.35.6; allure-maven 2.18.0 with Allure CLI 2.46.2 (Java, no Node) |
@@ -39,6 +39,24 @@ Spring Boot 4 notes: starters are modular (`spring-boot-starter-webmvc`, `-flywa
 `org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest`,
 `org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase`;
 Spring Data's `PropertyReferenceException` is in `org.springframework.data.core`.
+
+## Dependencies and security
+
+- **Override rule:** fix a flagged dependency with a newer Boot 4.2.x parent if one has the fix; otherwise override
+  the Boot property in the root pom (`postgresql.version`, `tomcat.version`, ...) or, for a library Boot does not
+  manage, pin it in the root `dependencyManagement` through a property. Every override carries a comment with the
+  advisory id(s) and the scan date, and is removed once Boot (or the dependency that brings it) catches up. List
+  each override in the README section "Dependency and security policy". Current overrides: `guava.version`
+  (GHSA-xxph-c9ww-hj94) and `bouncycastle.version` (4 GHSAs), both only on the test classpath through Pact.
+  Never take Flyway 13.x, allure-maven 3.x or a Spring Boot major without the owner.
+- **`groovy.version` 4.0.33 in orders-api stays** (Pact 4.7.7 needs Groovy 4; Boot manages 5.x); it is not a
+  security override. k6 stays at 2.4.0.
+- Scanners (commands in the README): OSV-Scanner on the source and on a CycloneDX SBOM of all modules (the source
+  scan cannot resolve orders-api because of the local test-support SNAPSHOT; the SBOM scan is the complete one),
+  Trivy on `orders-api:local` and `postgres:18.7`. Findings without a fix are listed in the README, never silenced.
+- Dependabot (`.github/dependabot.yml`): Maven (all module directories), github-actions, docker, docker-compose;
+  weekly Monday America/Lima, minor+patch grouped per ecosystem. **A Dependabot PR is merged only when `build`,
+  `api-tests`, `contract-tests` and `perf-smoke` pass.**
 
 ## Modules
 
