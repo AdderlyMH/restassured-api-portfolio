@@ -1,5 +1,6 @@
-# Every PR and push to main: the default reactor (test-support + orders-api) and the black-box API suite,
-# in parallel. The job ids "build" and "api-tests" are the required status checks on main.
+# Every PR and push to main: the default reactor (test-support, shipping-consumer, orders-api), the black-box API
+# suite and the Pact contract verification, in parallel. The job ids "build" and "api-tests" are the required
+# status checks on main ("contract-tests" is added to them once it has run).
 name: CI
 
 on:
@@ -68,7 +69,7 @@ jobs:
         run: |
           {
             echo "### Test order"
-            echo "test-support and orders-api tests run in JUnit's fixed default order: no random seed to replay."
+            echo "shipping-consumer and orders-api tests run in JUnit's fixed default order: no random seed to replay."
           } >> "$GITHUB_STEP_SUMMARY"
 
   api-tests:
@@ -156,5 +157,91 @@ jobs:
               echo '```'
             else
               echo "No random-order seed found in the Maven log (did the suite start?)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Consumer-driven contracts: shipping-consumer's Pact tests write target/pacts/shipping-service-orders-api.json,
+  # then orders-api verifies it (Spring Boot on a random port, Testcontainers Postgres, provider states).
+  #
+  # No Pact Broker yet. To move to PactFlow later (secrets PACT_BROKER_BASE_URL and PACT_BROKER_TOKEN):
+  #   1. after the consumer tests, publish the pact tagged with the commit and branch, e.g.
+  #        pact-broker publish shipping-consumer/target/pacts --consumer-app-version "$GITHUB_SHA" --branch "$GITHUB_HEAD_REF"
+  #      (pactfoundation/pact-cli image, or the pactflow/actions publish action);
+  #   2. let orders-api verify the pacts fetched from the broker (@PactBroker instead of @PactFolder) and publish the
+  #      results with -Dpact.verifier.publishResults=true -Dpact.provider.version="$GITHUB_SHA";
+  #   3. gate deployments with: pact-broker can-i-deploy --pacticipant orders-api --version "$GITHUB_SHA" --to-environment production
+  contract-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      checks: write # action-junit-report creates a check run
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: maven
+          # Own cache key: Pact brings dependencies the other jobs do not resolve
+          cache-dependency-path: |
+            pom.xml
+            shipping-consumer/pom.xml
+            orders-api/pom.xml
+
+      - name: Cache Maven distribution (wrapper)
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Consumer pact tests, then provider verification
+        run: ./mvnw -B -ntp -Pcontract-tests -pl shipping-consumer,orders-api -am verify 2>&1 | tee mvn.log
+
+      - name: Upload pact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: pacts
+          path: shipping-consumer/target/pacts/
+          retention-days: 7
+
+      - name: Upload Surefire reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: surefire-reports-contract-tests
+          path: |
+            shipping-consumer/target/surefire-reports/
+            orders-api/target/surefire-reports/
+          retention-days: 7
+
+      - name: Publish test results
+        if: ${{ !cancelled() }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          check_name: contract-tests results
+          report_paths: |
+            shipping-consumer/target/surefire-reports/TEST-*.xml
+            orders-api/target/surefire-reports/TEST-*.xml
+          require_tests: true
+          detailed_summary: true
+
+      - name: Pact interactions in the job summary
+        if: ${{ !cancelled() }}
+        run: |
+          pact=shipping-consumer/target/pacts/shipping-service-orders-api.json
+          {
+            echo "### Contract: shipping-service → orders-api"
+            if [ -f "$pact" ]; then
+              echo
+              echo "| Interaction | Provider states | Request | Status |"
+              echo "|---|---|---|---|"
+              jq -r '.interactions[] | "| \(.description) | \([.providerStates[]?.name] | join(", ")) | `\(.request.method) \(.request.generators.path.expression // .request.path)` | \(.response.status) |"' "$pact"
+              echo
+              echo "Pact spec $(jq -r '.metadata.pactSpecification.version' "$pact"), artifact \`pacts\`."
+            else
+              echo "No pact file at \`$pact\`: the consumer tests did not write one."
             fi
           } >> "$GITHUB_STEP_SUMMARY"

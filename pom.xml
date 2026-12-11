@@ -20,6 +20,9 @@
 
     <modules>
         <module>test-support</module>
+        <!-- Must stay before orders-api: its consumer tests write the pact that orders-api verifies
+             (-Pcontract-tests) in the same build. orders-api does not depend on it, so declaration order decides. -->
+        <module>shipping-consumer</module>
         <module>orders-api</module>
     </modules>
 
@@ -32,6 +35,11 @@
         <!-- Also overrides the REST Assured version Spring Boot manages, so the BOM import below wins -->
         <rest-assured.version>7.0.0</rest-assured.version>
         <allure.version>2.35.6</allure.version>
+        <pact.version>4.7.7</pact.version>
+        <!-- Surefire tag filters of orders-api: the Pact provider verification (tag "pact") boots the app with
+             Testcontainers and only runs in the contract-tests profile, so a plain "mvnw verify" is unchanged -->
+        <orders-api.test.groups></orders-api.test.groups>
+        <orders-api.test.excludedGroups>pact</orders-api.test.excludedGroups>
         <!-- Only runnable apps re-enable this, so "mvnw -pl <app> -am spring-boot:run" works from the root -->
         <spring-boot.run.skip>true</spring-boot.run.skip>
     </properties>
@@ -65,6 +73,17 @@
                 <artifactId>allure-rest-assured</artifactId>
                 <version>${allure.version}</version>
             </dependency>
+            <dependency>
+                <groupId>au.com.dius.pact.consumer</groupId>
+                <artifactId>junit5</artifactId>
+                <version>${pact.version}</version>
+            </dependency>
+            <!-- Provider support for Spring Framework 7 / Boot 4; brings au.com.dius.pact.provider:junit5 -->
+            <dependency>
+                <groupId>au.com.dius.pact.provider</groupId>
+                <artifactId>spring7</artifactId>
+                <version>${pact.version}</version>
+            </dependency>
         </dependencies>
     </dependencyManagement>
 
@@ -76,6 +95,16 @@
             <modules>
                 <module>api-tests</module>
             </modules>
+        </profile>
+        <!-- Consumer-driven contracts: shipping-consumer writes its pact, orders-api runs only the pact-tagged
+             provider verification (Spring Boot on a random port, Testcontainers Postgres; Docker required):
+             mvnw -Pcontract-tests -pl shipping-consumer,orders-api -am verify -->
+        <profile>
+            <id>contract-tests</id>
+            <properties>
+                <orders-api.test.groups>pact</orders-api.test.groups>
+                <orders-api.test.excludedGroups></orders-api.test.excludedGroups>
+            </properties>
         </profile>
     </profiles>
 </project>

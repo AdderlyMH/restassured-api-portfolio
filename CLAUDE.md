@@ -1,6 +1,7 @@
 # restassured-api-portfolio
 
-API portfolio repo: Spring Boot services plus black-box REST Assured API test suites against them.
+API portfolio repo: Spring Boot services plus black-box REST Assured API test suites against them, and
+consumer-driven contract tests (Pact) between orders-api and a shipping consumer.
 GitHub: `AdderlyMH/restassured-api-portfolio`, default branch `main`.
 
 ## Ground rules
@@ -29,6 +30,7 @@ GitHub: `AdderlyMH/restassured-api-portfolio`, default branch `main`.
 | REST Assured         | 7.0.0 (`rest-assured-bom` imported in the root pom; `rest-assured.version` overrides Boot's) |
 | JUnit                | 6.1.x (managed by Boot)                            |
 | Allure               | allure-junit5 / allure-rest-assured 2.35.6; allure-maven 2.18.0 with Allure CLI 2.46.2 (Java, no Node) |
+| Pact JVM             | 4.7.7 (`pact.version`): `au.com.dius.pact.consumer:junit5`, `au.com.dius.pact.provider:spring7` (Spring 7 / Boot 4, brings `provider:junit5`), managed in the root pom; spec V4 |
 | IDE                  | IntelliJ IDEA 2026.3.1                             |
 
 Spring Boot 4 notes: starters are modular (`spring-boot-starter-webmvc`, `-flyway`, `-webmvc-test`,
@@ -44,6 +46,7 @@ Spring Data's `PropertyReferenceException` is in `org.springframework.data.core`
 |-----------------|---------|
 | `/` (root pom)  | Parent pom (`packaging pom`, Spring Boot parent), dependency management, module list. |
 | `test-support`  | Shared test infrastructure: `PostgresTestcontainersConfiguration` (PostgreSQL 18 container wired via `@ServiceConnection`) and `TestUsers` (seeded credentials). Used as a test dependency. |
+| `shipping-consumer` | Pact consumer "shipping-service": plain Java client of orders-api (`java.net.http.HttpClient` + Jackson 3, package `org.example.shipping`). **No Spring, no test-support.** In the default reactor and **must stay listed before `orders-api`** in the root pom: its tests write the pact orders-api verifies in the same build (orders-api does not depend on it, so declaration order is the only thing that orders them; avoid `-T`). |
 | `orders-api`    | Spring Boot orders service: customers, products (with stock), orders and order items on PostgreSQL. |
 | `api-tests`     | Black-box REST Assured suite against orders-api over HTTP only. **Behind the Maven profile `api-tests`** (not in the default reactor). Test scope only; must not depend on `test-support` or any Spring artifact. |
 
@@ -104,6 +107,40 @@ Spring Data's `PropertyReferenceException` is in `org.springframework.data.core`
   Health: `http://localhost:8080/actuator/health`.
 - Manual requests: `docs/orders.http` (IntelliJ HTTP Client, environment `local` in `docs/http-client.env.json`).
 
+### Contract tests (Pact) at a glance
+
+- Consumer `shipping-service` (`shipping-consumer`), provider `orders-api`, spec V4, tag `pact`. `OrdersClient`:
+  `paidOrders(page, size)`, `order(id)`, `markShipped(id)`; 404 -> `OrderNotFoundException`, 409 ->
+  `ShippingConflictException` with `currentStatus`. Records are a tolerant reader (unknown properties ignored,
+  unlike api-tests) and model only what shipping uses, so the pact pins only that.
+- `OrdersClientPactTest` (one class, so `pact.writer.overwrite=true` is safe) has 5 interactions: PAID page,
+  GET a PAID order, 404 for 999999, PATCH PAID -> SHIPPED (200), PATCH CREATED -> SHIPPED (409). Matchers only
+  (type/regex/eachLike; `numberType` for `total`); exact values only for status codes, status enum values and
+  problem type URIs. Paths with an id use `pathFromProviderState("/orders/${orderId}...", "/orders/1001...")`.
+- **Auth placeholder rule:** never put real credentials in a pact. `Authorization` is matched by regex
+  `Basic .+` with the example `Basic c2hpcHBpbmc6cGxhY2Vob2xkZXI=` (`shipping:placeholder`); the provider test's
+  `@TestTemplate` replaces the header of every request with the admin credentials from `TestUsers`.
+- The pact is written to `shipping-consumer/target/pacts/shipping-service-orders-api.json` (build output, not
+  committed).
+- `orders-api/src/test/java/org/example/orders/contract/OrdersApiPactVerificationTest`: `@Provider("orders-api")`,
+  `@PactFolder("${pact.folder}")` (Pact resolves the system property; Surefire sets it to
+  `${project.basedir}/../shipping-consumer/target/pacts`, override with `-Dpact.folder=...`),
+  `@SpringBootTest(RANDOM_PORT)` + `PostgresTestcontainersConfiguration` (Docker required), `HttpTestTarget`
+  (real filter chain and `GlobalExceptionHandler`, no MockMvc), `PactVerificationSpring7Provider`. A `@BeforeAll`
+  fails fast with a clear message if the folder is unset, missing or has no `*.json`.
+- Provider states (through the services/repositories, seeded rows never modified): `paid orders exist` (asserts
+  >= 1 PAID order: the V2 seed's Bob Jones order), `a PAID order exists` / `a CREATED order exists` (fresh
+  customer, product `PACT-<hex>` with stock 10 and order per state, returns `orderId`), `no order with id 999999
+  exists` (asserts absence).
+- Tag filtering: root properties `orders-api.test.groups` (empty) / `orders-api.test.excludedGroups` (`pact`) feed
+  orders-api's Surefire `groups`/`excludedGroups`; the profile `contract-tests` flips them. So a plain `verify`
+  runs the consumer tests (no Docker) and skips the verification, and `-Dgroups=` on the CLI does not reach
+  orders-api.
+- **`groovy.version` is pinned to 4.0.33 in `orders-api/pom.xml`:** Pact 4.7.7 is built against Groovy 4.0.33,
+  Boot 4.2 manages 5.1.3. Groovy only reaches orders-api's test classpath (via `au.com.dius.pact:provider`);
+  shipping-consumer gets no Groovy, so it needs no pin. Pact's Kotlin 2.3 / JUnit 5.14 / Spring 7.0 are replaced
+  by Boot's Kotlin 2.4, JUnit 6.1 and Spring 7.1 and work (JUnit prints a `CloseableResource` deprecation warning).
+
 ## CI (GitHub Actions, `.github/workflows/`)
 
 - `ci.yml` (workflow `CI`; pull_request, push to main, workflow_dispatch): jobs `build` (`./mvnw -B -ntp verify`)
@@ -112,6 +149,13 @@ Spring Data's `PropertyReferenceException` is in `org.springframework.data.core`
   `build` and `api-tests` are the required checks on main: do not rename them.** The junit checks are named
   `build test results` / `api-tests results` so they never collide with those. Artifacts (Surefire, Allure
   results) are kept 7 days; the api-tests summary prints the random-order seed and replay command.
+- Third job `contract-tests` in `ci.yml`, parallel to the others (same setup as `build`, timeout 20,
+  `cache-dependency-path` root + shipping-consumer + orders-api poms): `./mvnw -B -ntp -Pcontract-tests -pl
+  shipping-consumer,orders-api -am verify`. Uploads the pact as artifact `pacts` and the Surefire reports (7 days),
+  publishes the junit check `contract-tests results`, and lists the interactions (description, provider states,
+  request, status) in the job summary via jq. The job id `contract-tests` becomes a required check on main once it
+  has run: do not rename it. No Pact Broker yet; a comment in the job describes publishing to PactFlow
+  (`PACT_BROKER_BASE_URL`, `PACT_BROKER_TOKEN`) and `can-i-deploy`. `nightly.yml` does not run contract tests.
 - `nightly.yml` (workflow `Nightly`; cron `0 6 * * *` UTC, workflow_dispatch; both only run from main): jobs
   `regression` (containers mode, continues past failures, fails at the end), `compose` (compose stack +
   `-DBASE_URL=http://localhost:8080`, row counts before/after must match), `report` (Allure report with trend
@@ -127,7 +171,8 @@ Spring Data's `PropertyReferenceException` is in `org.springframework.data.core`
 PowerShell or cmd:
 
 ```powershell
-# Build + all tests (unit, @WebMvcTest slices, Testcontainers repository test; Docker must be running)
+# Build + all tests (unit, @WebMvcTest slices, Testcontainers repository test, shipping-consumer pact tests;
+# Docker must be running; the Pact provider verification is excluded)
 .\mvnw.cmd verify
 
 # Tests only / a single test class
@@ -160,10 +205,16 @@ docker compose build api
 # Allure report from the last run (target/allure-results is cleared at the start of each run)
 .\mvnw.cmd -Papi-tests -pl api-tests allure:serve
 .\mvnw.cmd -Papi-tests -pl api-tests allure:report   # -> api-tests/target/site/allure-maven-plugin/index.html
+
+# Contract tests: consumer pact tests (no Docker; also part of plain "verify"), then the provider verification (Docker)
+.\mvnw.cmd -pl shipping-consumer test
+.\mvnw.cmd -Pcontract-tests -pl shipping-consumer,orders-api -am verify
+.\mvnw.cmd -Pcontract-tests -pl orders-api -am verify "-Dpact.folder=C:/path/to/pacts"
 ```
 
-The Dockerfile copies every module's `pom.xml` (including `api-tests`) before building; keep that list in
-sync when adding modules.
+The Dockerfile copies every module's `pom.xml` (including `shipping-consumer` and `api-tests`, which the image
+does not build) before building; every module the root pom lists must exist in the build stage, so keep that
+list in sync when adding modules.
 
 Postgres is published on host port **5433** because a local PostgreSQL 18 service occupies 5432 on this
 machine. Override the datasource with `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`.
