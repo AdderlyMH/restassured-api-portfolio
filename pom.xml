@@ -29,6 +29,9 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <springdoc.version>3.2.1</springdoc.version>
+        <!-- Also overrides the REST Assured version Spring Boot manages, so the BOM import below wins -->
+        <rest-assured.version>7.0.0</rest-assured.version>
+        <allure.version>2.35.6</allure.version>
         <!-- Only runnable apps re-enable this, so "mvnw -pl <app> -am spring-boot:run" works from the root -->
         <spring-boot.run.skip>true</spring-boot.run.skip>
     </properties>
@@ -45,6 +48,34 @@
                 <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
                 <version>${springdoc.version}</version>
             </dependency>
+            <dependency>
+                <groupId>io.rest-assured</groupId>
+                <artifactId>rest-assured-bom</artifactId>
+                <version>${rest-assured.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>io.qameta.allure</groupId>
+                <artifactId>allure-junit5</artifactId>
+                <version>${allure.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.qameta.allure</groupId>
+                <artifactId>allure-rest-assured</artifactId>
+                <version>${allure.version}</version>
+            </dependency>
         </dependencies>
     </dependencyManagement>
+
+    <profiles>
+        <!-- Black-box REST Assured suite; opt-in so a plain "mvnw verify" is unchanged:
+             mvnw -Papi-tests -pl api-tests -am verify -->
+        <profile>
+            <id>api-tests</id>
+            <modules>
+                <module>api-tests</module>
+            </modules>
+        </profile>
+    </profiles>
 </project>

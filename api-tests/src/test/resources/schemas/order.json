@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://api.example.org/schemas/order.json",
+  "title": "OrderResponse",
+  "type": "object",
+  "required": ["id", "customerId", "status", "total", "items", "createdAt", "updatedAt"],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "type": "integer", "minimum": 1 },
+    "customerId": { "type": "integer", "minimum": 1 },
+    "status": { "enum": ["CREATED", "PAID", "SHIPPED", "CANCELLED"] },
+    "total": { "type": "number", "minimum": 0, "multipleOf": 0.01 },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/orderItem" }
+    },
+    "createdAt": { "$ref": "#/$defs/timestamp" },
+    "updatedAt": { "$ref": "#/$defs/timestamp" }
+  },
+  "$defs": {
+    "timestamp": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$" },
+    "orderItem": {
+      "type": "object",
+      "required": ["productId", "sku", "productName", "quantity", "unitPrice", "lineTotal"],
+      "additionalProperties": false,
+      "properties": {
+        "productId": { "type": "integer", "minimum": 1 },
+        "sku": { "type": "string", "minLength": 1 },
+        "productName": { "type": "string", "minLength": 1 },
+        "quantity": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "unitPrice": { "type": "number", "exclusiveMinimum": 0, "multipleOf": 0.01 },
+        "lineTotal": { "type": "number", "exclusiveMinimum": 0, "multipleOf": 0.01 }
+      }
+    }
+  }
+}

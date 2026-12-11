@@ -1,6 +1,6 @@
 # restassured-api-portfolio
 
-API portfolio repo: Spring Boot services plus (later) REST Assured API test suites against them.
+API portfolio repo: Spring Boot services plus black-box REST Assured API test suites against them.
 GitHub: `AdderlyMH/restassured-api-portfolio`, default branch `main`.
 
 ## Ground rules
@@ -26,6 +26,9 @@ GitHub: `AdderlyMH/restassured-api-portfolio`, default branch `main`.
 | springdoc-openapi    | 3.2.1                                              |
 | Testcontainers       | 2.0.x (managed; artifacts `testcontainers-postgresql`, package `org.testcontainers.postgresql`) |
 | Runtime image        | `eclipse-temurin:25-jre` (build stage `eclipse-temurin:25-jdk`) |
+| REST Assured         | 7.0.0 (`rest-assured-bom` imported in the root pom; `rest-assured.version` overrides Boot's) |
+| JUnit                | 6.1.x (managed by Boot)                            |
+| Allure               | allure-junit5 / allure-rest-assured 2.35.6; allure-maven 2.18.0 with Allure CLI 2.46.2 (Java, no Node) |
 | IDE                  | IntelliJ IDEA 2026.3.1                             |
 
 Spring Boot 4 notes: starters are modular (`spring-boot-starter-webmvc`, `-flyway`, `-webmvc-test`,
@@ -42,6 +45,28 @@ Spring Data's `PropertyReferenceException` is in `org.springframework.data.core`
 | `/` (root pom)  | Parent pom (`packaging pom`, Spring Boot parent), dependency management, module list. |
 | `test-support`  | Shared test infrastructure: `PostgresTestcontainersConfiguration` (PostgreSQL 18 container wired via `@ServiceConnection`) and `TestUsers` (seeded credentials). Used as a test dependency. |
 | `orders-api`    | Spring Boot orders service: customers, products (with stock), orders and order items on PostgreSQL. |
+| `api-tests`     | Black-box REST Assured suite against orders-api over HTTP only. **Behind the Maven profile `api-tests`** (not in the default reactor). Test scope only; must not depend on `test-support` or any Spring artifact. |
+
+### api-tests at a glance
+
+- Layout: `src/test/java/org/example/apitests/` with `support` (infrastructure), `model` (response records),
+  `customers`, `products`, `orders` (tests); JSON Schemas (draft 2020-12) in `src/test/resources/schemas`.
+- Target: `BASE_URL` (system property or env var) points at a running API. Without it, `ApiEnvironmentExtension`
+  (via `@ApiTest`) starts `postgres:18` + the local image `orders-api:local` on one Testcontainers network,
+  once per run; it fails fast if the image is missing (`docker compose build api`). No `ImageFromDockerfile`:
+  the Dockerfile uses BuildKit cache mounts.
+- `TestConfig` also exposes `jdbcUrl()`, `dbUsername()`, `dbPassword()` (container values, or `DB_URL`/
+  `DB_USERNAME`/`DB_PASSWORD` defaulting to `jdbc:postgresql://localhost:5433/orders`, `orders`/`orders`).
+- `Specs`: `asAdmin()`, `asAlice()`, `anonymous()`, `success(status)`, `problem(...)`, `unauthorized/forbidden/
+  notFound/validationError(instance)`. JSON numbers are `BigDecimal`; records are mapped with Jackson 3 and
+  fail on unknown properties.
+- Data rules: tests create their own customers/products via `TestData` (unique SKU/email/name); anything
+  stock-related uses its own product. Never order seeded products (CB-USB has 3 in stock). `SeedData` looks up
+  seeded ids (alice, Bob Jones and his PAID order) through the API. Never assert exact totals on shared lists.
+- Classes run in parallel (`junit-platform.properties`), methods within a class sequentially. Every test is
+  tagged `smoke` or `regression`.
+- Spring-built 400s (type mismatch such as `?status=LOST`, unreadable body) have no `type`/`instance`; use
+  `Specs.problem(400)` for those.
 
 ### orders-api at a glance
 
@@ -84,7 +109,21 @@ docker compose down          # add -v to also drop the database volume
 # Run the API from the host against the compose Postgres
 docker compose up -d postgres
 .\mvnw.cmd -pl orders-api -am spring-boot:run
+
+# API tests (profile api-tests). Containers mode: needs Docker and the image from "docker compose build api"
+docker compose build api
+.\mvnw.cmd -Papi-tests -pl api-tests -am verify
+.\mvnw.cmd -Papi-tests -pl api-tests -am verify "-Dgroups=smoke"
+.\mvnw.cmd -Papi-tests -pl api-tests -am verify "-Dtest=OrdersApiTest" "-Dsurefire.failIfNoSpecifiedTests=false"
+# Against a running stack (docker compose up -d)
+.\mvnw.cmd -Papi-tests -pl api-tests -am verify "-DBASE_URL=http://localhost:8080"
+# Allure report from the last run (target/allure-results is cleared at the start of each run)
+.\mvnw.cmd -Papi-tests -pl api-tests allure:serve
+.\mvnw.cmd -Papi-tests -pl api-tests allure:report   # -> api-tests/target/site/allure-maven-plugin/index.html
 ```
+
+The Dockerfile copies every module's `pom.xml` (including `api-tests`) before building; keep that list in
+sync when adding modules.
 
 Postgres is published on host port **5433** because a local PostgreSQL 18 service occupies 5432 on this
 machine. Override the datasource with `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`.

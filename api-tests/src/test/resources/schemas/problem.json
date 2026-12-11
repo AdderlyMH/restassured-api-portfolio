@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://api.example.org/schemas/problem.json",
+  "title": "Problem detail (RFC 9457) as produced by GlobalExceptionHandler",
+  "type": "object",
+  "required": ["type", "title", "status", "detail", "instance"],
+  "properties": {
+    "type": { "type": "string", "pattern": "^https://api\\.example\\.org/problems/[a-z-]+$" },
+    "title": { "type": "string", "minLength": 1 },
+    "status": { "type": "integer", "minimum": 400, "maximum": 599 },
+    "detail": { "type": "string", "minLength": 1 },
+    "instance": { "type": "string", "pattern": "^/" },
+    "errors": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["field", "message"],
+        "additionalProperties": false,
+        "properties": {
+          "field": { "type": "string", "minLength": 1 },
+          "message": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "productId": { "type": "integer", "minimum": 1 },
+    "requested": { "type": "integer", "minimum": 1 },
+    "available": { "type": "integer", "minimum": 0 },
+    "currentStatus": { "$ref": "#/$defs/status" },
+    "requestedStatus": { "$ref": "#/$defs/status" },
+    "allowedTransitions": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/status" } }
+  },
+  "$defs": {
+    "status": { "enum": ["CREATED", "PAID", "SHIPPED", "CANCELLED"] }
+  }
+}

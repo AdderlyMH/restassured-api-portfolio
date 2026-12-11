@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://api.example.org/schemas/page.json",
+  "title": "PageResponse",
+  "description": "Paged envelope; the content elements are validated by their own schemas.",
+  "type": "object",
+  "required": ["content", "page", "size", "totalElements", "totalPages", "sort"],
+  "additionalProperties": false,
+  "properties": {
+    "content": { "type": "array", "items": { "type": "object" } },
+    "page": { "type": "integer", "minimum": 0 },
+    "size": { "type": "integer", "minimum": 1, "maximum": 100 },
+    "totalElements": { "type": "integer", "minimum": 0 },
+    "totalPages": { "type": "integer", "minimum": 0 },
+    "sort": { "type": "string", "pattern": "^(UNSORTED|[A-Za-z]+: (ASC|DESC)(, [A-Za-z]+: (ASC|DESC))*)$" }
+  }
+}

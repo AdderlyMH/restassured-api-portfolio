@@ -52,6 +52,11 @@ out/
 .flattened-pom.xml
 dependency-reduced-pom.xml
 
+### Allure (results, generated report, downloaded command line) ###
+allure-results/
+allure-report/
+.allure/
+
 ### HTTP Client private env ###
 http-client.private.env.json
 
