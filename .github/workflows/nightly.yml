@@ -1,0 +1,279 @@
+# Nightly: the full API suite in containers mode (published as an Allure report with trend history on
+# GitHub Pages) and, in parallel, against the docker compose stack with a row-count check of its database.
+# schedule and workflow_dispatch only run from the default branch's copy of this file.
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    # Explicit bash means -eo pipefail, so "mvnw ... | tee mvn.log" keeps Maven's exit code
+    shell: bash
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: maven
+          cache-dependency-path: |
+            pom.xml
+            api-tests/pom.xml
+
+      - name: Cache Maven distribution (wrapper)
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build orders-api:local
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          tags: orders-api:local
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Keep going on failure so the results are uploaded and the report is published; failed at the end
+      - name: API tests (containers mode, full suite)
+        id: tests
+        continue-on-error: true
+        run: ./mvnw -B -ntp -Papi-tests -pl api-tests -am verify 2>&1 | tee mvn.log
+
+      - name: Upload Allure results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: allure-results
+          path: api-tests/target/allure-results/
+          retention-days: 7
+
+      - name: Upload Surefire reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: surefire-reports-regression
+          path: api-tests/target/surefire-reports/
+          retention-days: 7
+
+      - name: Random-order seed in the job summary
+        if: ${{ !cancelled() }}
+        run: |
+          seed=$(grep -m1 -oE 'ClassOrderer\.Random default seed: -?[0-9]+' mvn.log | grep -oE -- '-?[0-9]+$' || true)
+          {
+            echo "### api-tests random order"
+            if [ -n "$seed" ]; then
+              echo "Seed: \`$seed\`"
+              echo
+              echo '```bash'
+              echo "./mvnw -B -Papi-tests -pl api-tests -am verify -Djunit.jupiter.execution.order.random.seed=$seed"
+              echo '```'
+              echo '```powershell'
+              echo ".\\mvnw.cmd -Papi-tests -pl api-tests -am verify \"-Djunit.jupiter.execution.order.random.seed=$seed\""
+              echo '```'
+            else
+              echo "No random-order seed found in the Maven log (did the suite start?)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail if the API tests failed
+        if: ${{ steps.tests.outcome == 'failure' }}
+        run: |
+          echo "::error::The API suite failed; see the test step log, the Surefire reports and the Allure report."
+          exit 1
+
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: maven
+          cache-dependency-path: |
+            pom.xml
+            api-tests/pom.xml
+
+      - name: Cache Maven distribution (wrapper)
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build orders-api:local
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          tags: orders-api:local
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Start the compose stack
+        # --no-build: use the image built above (API on :8080, Postgres on host port 5433)
+        run: docker compose up -d --wait --wait-timeout 180 --no-build
+
+      - name: Row counts before
+        id: before
+        run: |
+          docker compose exec -T postgres psql -U orders -d orders -v ON_ERROR_STOP=1 -tA -c \
+            "SELECT 'customer', count(*) FROM customer
+             UNION ALL SELECT 'product', count(*) FROM product
+             UNION ALL SELECT 'orders', count(*) FROM orders
+             UNION ALL SELECT 'order_item', count(*) FROM order_item" | tee counts-before.txt
+
+      - name: API tests against the compose stack
+        run: ./mvnw -B -ntp -Papi-tests -pl api-tests -am verify -DBASE_URL=http://localhost:8080 2>&1 | tee mvn.log
+
+      - name: Row counts after (must equal the counts before)
+        if: ${{ !cancelled() && steps.before.outcome == 'success' }}
+        run: |
+          docker compose exec -T postgres psql -U orders -d orders -v ON_ERROR_STOP=1 -tA -c \
+            "SELECT 'customer', count(*) FROM customer
+             UNION ALL SELECT 'product', count(*) FROM product
+             UNION ALL SELECT 'orders', count(*) FROM orders
+             UNION ALL SELECT 'order_item', count(*) FROM order_item" | tee counts-after.txt
+          if ! diff -u counts-before.txt counts-after.txt; then
+            echo "::error::Row counts changed: the suite did not leave the compose database as it found it."
+            exit 1
+          fi
+
+      - name: API logs
+        if: ${{ failure() }}
+        run: docker compose logs api
+
+      - name: Upload Surefire reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: surefire-reports-compose
+          path: api-tests/target/surefire-reports/
+          retention-days: 7
+
+      - name: Stop the compose stack
+        if: ${{ always() }}
+        run: docker compose down -v
+
+  report:
+    needs: regression
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: read # configure-pages reads the Pages site
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: maven
+          cache-dependency-path: api-tests/pom.xml
+
+      - name: Cache Maven distribution (wrapper)
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Download Allure results
+        uses: actions/download-artifact@v8
+        with:
+          name: allure-results
+          path: api-tests/target/allure-results
+
+      - name: Configure Pages
+        id: pages
+        uses: actions/configure-pages@v6
+
+      - name: Restore trend history from the published report
+        env:
+          PAGES_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          dir=api-tests/target/allure-results/history
+          mkdir -p "$dir"
+          for f in history.json history-trend.json duration-trend.json categories-trend.json retry-trend.json; do
+            if curl -fsSL --retry 2 -o "$dir/$f" "$PAGES_URL/history/$f"; then
+              echo "Restored history/$f"
+            else
+              rm -f "$dir/$f"
+              echo "No history/$f yet (first run?)"
+            fi
+          done
+
+      - name: Executor info (links the report to this workflow run)
+        env:
+          PAGES_URL: ${{ steps.pages.outputs.base_url }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
+          WORKFLOW: ${{ github.workflow }}
+        run: |
+          cat > api-tests/target/allure-results/executor.json <<EOF
+          {
+            "name": "GitHub Actions",
+            "type": "github",
+            "url": "${RUN_URL}",
+            "buildOrder": ${RUN_NUMBER},
+            "buildName": "${WORKFLOW} #${RUN_NUMBER}",
+            "buildUrl": "${RUN_URL}",
+            "reportUrl": "${PAGES_URL}/",
+            "reportName": "API tests (nightly)"
+          }
+          EOF
+          cat api-tests/target/allure-results/executor.json
+
+      - name: Cache Allure command line
+        uses: actions/cache@v6
+        with:
+          path: api-tests/.allure
+          key: allure-cli-${{ hashFiles('api-tests/pom.xml') }}
+
+      - name: Generate the Allure report
+        run: ./mvnw -B -ntp -Papi-tests -pl api-tests allure:report
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: api-tests/target/site/allure-maven-plugin
+
+  deploy:
+    needs: report
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

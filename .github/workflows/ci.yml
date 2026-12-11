@@ -1,0 +1,160 @@
+# Every PR and push to main: the default reactor (test-support + orders-api) and the black-box API suite,
+# in parallel. The job ids "build" and "api-tests" are the required status checks on main.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Cancel outdated PR runs; never cancel runs on main
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    # Explicit bash means -eo pipefail, so "mvnw ... | tee mvn.log" keeps Maven's exit code
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      checks: write # action-junit-report creates a check run
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: maven
+
+      - name: Cache Maven distribution (wrapper)
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Build and test (unit, slice and Testcontainers repository tests)
+        run: ./mvnw -B -ntp verify 2>&1 | tee mvn.log
+
+      - name: Upload Surefire reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: surefire-reports-build
+          path: '**/target/surefire-reports/'
+          retention-days: 7
+
+      - name: Publish test results
+        if: ${{ !cancelled() }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          check_name: build test results
+          report_paths: '**/target/surefire-reports/TEST-*.xml'
+          require_tests: true
+          detailed_summary: true
+
+      - name: Test order in the job summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "### Test order"
+            echo "test-support and orders-api tests run in JUnit's fixed default order: no random seed to replay."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  api-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      checks: write # action-junit-report creates a check run
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: maven
+          # Own cache key: this job resolves different dependencies than "build"
+          cache-dependency-path: |
+            pom.xml
+            api-tests/pom.xml
+
+      - name: Cache Maven distribution (wrapper)
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - uses: docker/setup-buildx-action@v4
+
+      # BuildKit (the Dockerfile uses RUN --mount=type=cache); layers cached in the GitHub Actions cache
+      - name: Build orders-api:local
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          tags: orders-api:local
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: API tests (containers mode, full suite)
+        run: ./mvnw -B -ntp -Papi-tests -pl api-tests -am verify 2>&1 | tee mvn.log
+
+      - name: Upload Surefire reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: surefire-reports-api-tests
+          path: api-tests/target/surefire-reports/
+          retention-days: 7
+
+      - name: Upload Allure results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: allure-results-api-tests
+          path: api-tests/target/allure-results/
+          retention-days: 7
+
+      - name: Publish test results
+        if: ${{ !cancelled() }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          check_name: api-tests results
+          report_paths: api-tests/target/surefire-reports/TEST-*.xml
+          require_tests: true
+          detailed_summary: true
+
+      - name: Random-order seed in the job summary
+        if: ${{ !cancelled() }}
+        run: |
+          seed=$(grep -m1 -oE 'ClassOrderer\.Random default seed: -?[0-9]+' mvn.log | grep -oE -- '-?[0-9]+$' || true)
+          {
+            echo "### api-tests random order"
+            if [ -n "$seed" ]; then
+              echo "Seed: \`$seed\`"
+              echo
+              echo "Replay this class and method order:"
+              echo
+              echo '```bash'
+              echo "./mvnw -B -Papi-tests -pl api-tests -am verify -Djunit.jupiter.execution.order.random.seed=$seed"
+              echo '```'
+              echo '```powershell'
+              echo ".\\mvnw.cmd -Papi-tests -pl api-tests -am verify \"-Djunit.jupiter.execution.order.random.seed=$seed\""
+              echo '```'
+            else
+              echo "No random-order seed found in the Maven log (did the suite start?)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

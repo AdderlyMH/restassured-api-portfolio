@@ -1,5 +1,9 @@
 # restassured-api-portfolio
 
+[![CI](https://github.com/AdderlyMH/restassured-api-portfolio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AdderlyMH/restassured-api-portfolio/actions/workflows/ci.yml)
+[![Nightly](https://github.com/AdderlyMH/restassured-api-portfolio/actions/workflows/nightly.yml/badge.svg?branch=main)](https://github.com/AdderlyMH/restassured-api-portfolio/actions/workflows/nightly.yml)
+[![Allure report](https://img.shields.io/badge/Allure-report-orange)](https://adderlymh.github.io/restassured-api-portfolio/)
+
 A Spring Boot orders service and a black-box REST Assured test suite that exercises it purely over HTTP.
 
 | Module         | What it is |
@@ -87,3 +91,18 @@ api-tests/src/test/resources/
   junit-platform.properties           parallel classes, random class/method order
   logging.properties                  prints the random-order seed
 ```
+
+## CI
+
+GitHub Actions, on `ubuntu-latest` with JDK 25 (Temurin) and the Maven Wrapper:
+
+- **Every PR and push to `main`** ([`ci.yml`](.github/workflows/ci.yml)): two parallel jobs, both required
+  checks on `main`. `build` runs `./mvnw verify` (orders-api unit, slice and Testcontainers tests);
+  `api-tests` builds `orders-api:local` with BuildKit and runs the full API suite in containers mode. Test
+  results appear as checks, Surefire reports and Allure results are kept as artifacts for 7 days, and the job
+  summary shows the random-order seed with the command to replay it. Outdated PR runs are cancelled.
+- **Nightly at 06:00 UTC** ([`nightly.yml`](.github/workflows/nightly.yml), also runnable by hand):
+  `regression` runs the full suite in containers mode; `compose` runs it against `docker compose up` with
+  `BASE_URL` and fails if the row counts of the compose database change. The `regression` results become an
+  Allure report with trend history, published to GitHub Pages:
+  **https://adderlymh.github.io/restassured-api-portfolio/**
