@@ -104,6 +104,24 @@ Spring Data's `PropertyReferenceException` is in `org.springframework.data.core`
   Health: `http://localhost:8080/actuator/health`.
 - Manual requests: `docs/orders.http` (IntelliJ HTTP Client, environment `local` in `docs/http-client.env.json`).
 
+## CI (GitHub Actions, `.github/workflows/`)
+
+- `ci.yml` (workflow `CI`; pull_request, push to main, workflow_dispatch): jobs `build` (`./mvnw -B -ntp verify`)
+  and `api-tests` (BuildKit image `orders-api:local` via docker/build-push-action with `type=gha` cache, then
+  `./mvnw -B -ntp -Papi-tests -pl api-tests -am verify`, containers mode). They run in parallel; **the job ids
+  `build` and `api-tests` are the required checks on main: do not rename them.** The junit checks are named
+  `build test results` / `api-tests results` so they never collide with those. Artifacts (Surefire, Allure
+  results) are kept 7 days; the api-tests summary prints the random-order seed and replay command.
+- `nightly.yml` (workflow `Nightly`; cron `0 6 * * *` UTC, workflow_dispatch; both only run from main): jobs
+  `regression` (containers mode, continues past failures, fails at the end), `compose` (compose stack +
+  `-DBASE_URL=http://localhost:8080`, row counts before/after must match), `report` (Allure report with trend
+  history restored from the published site, `executor.json` links the run) and `deploy` (GitHub Pages via
+  actions/deploy-pages, no gh-pages branch). Report: https://adderlymh.github.io/restassured-api-portfolio/
+- Every CI run keeps `DB_CHECKS` on. Workflows use `shell: bash` (pipefail) and `./mvnw -B -ntp`; actions are
+  pinned by major tag. Lint locally: `docker run --rm -v "${PWD}:/repo" -w /repo rhysd/actionlint:latest`.
+- **`mvnw` must stay mode 100755 in git and LF** (`.gitattributes`); after recreating it on Windows run
+  `git update-index --chmod=+x mvnw` and check `git ls-files -s mvnw`. Workflow files stay LF.
+
 ## Commands (Windows, run from the repo root)
 
 PowerShell or cmd:
