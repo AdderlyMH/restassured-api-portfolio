@@ -1,0 +1,92 @@
+# Dependabot version updates. Security updates are enabled separately in Settings > Advanced Security and are
+# not limited by the schedule, groups or open-pull-requests-limit below.
+# Every Dependabot PR must pass the same checks as any other PR: build, api-tests, contract-tests and perf-smoke.
+version: 2
+
+updates:
+  # Maven: one entry with "directories" (multi-directory form) instead of one per module. "/" is listed explicitly
+  # even though it is the parent, and every module is listed because api-tests sits behind the Maven profile
+  # "api-tests" and is not part of the default reactor Dependabot would discover from the root pom.
+  # Versions managed by Spring Boot (postgresql, tomcat, flyway, netty, ...) have no version in our poms, so
+  # Dependabot only sees them once a property override exists; the Boot parent itself brings them up to date.
+  - package-ecosystem: "maven"
+    directories:
+      - "/"
+      - "/orders-api"
+      - "/api-tests"
+      - "/shipping-consumer"
+      - "/test-support"
+    schedule:
+      # Weekly on Monday morning, owner's local time: one review batch per week
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "America/Lima"
+    # Keeps the PR queue reviewable; security updates have their own limit
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+    groups:
+      # Minor and patch updates in one PR per run; majors stay separate PRs so each gets its own review
+      maven-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      # Spring Boot majors change starters, APIs and every managed version: decided and migrated by hand
+      - dependency-name: "org.springframework.boot:spring-boot-starter-parent"
+        update-types: ["version-update:semver-major"]
+      # Flyway majors (13.x) can change migration behaviour and database support: decided by hand.
+      # Flyway is managed by Spring Boot today; this rule only matters if a flyway.version override is added.
+      - dependency-name: "org.flywaydb:*"
+        update-types: ["version-update:semver-major"]
+      # allure-maven 3.x is a new major of the report plugin (CLI and report format): decided by hand
+      - dependency-name: "io.qameta.allure:allure-maven"
+        update-types: ["version-update:semver-major"]
+
+  # GitHub Actions: workflows pin actions by major tag (e.g. actions/checkout@v7), so these PRs are new majors
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "America/Lima"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+    groups:
+      github-actions-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  # Dockerfile base images (eclipse-temurin, pinned to an exact patch tag so new builds show up as PRs)
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "America/Lima"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+    groups:
+      docker-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  # docker-compose.yml images (postgres, pinned to an exact minor tag)
+  - package-ecosystem: "docker-compose"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "America/Lima"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+    groups:
+      docker-compose-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

@@ -2,7 +2,8 @@ name: restassured-api-portfolio
 
 services:
   postgres:
-    image: postgres:18
+    # Exact minor tag (same major 18) so Dependabot (docker-compose ecosystem) proposes new PostgreSQL releases
+    image: postgres:18.7
     environment:
       POSTGRES_DB: orders
       POSTGRES_USER: orders
