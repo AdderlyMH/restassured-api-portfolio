@@ -1,6 +1,6 @@
 # Every PR and push to main: the default reactor (test-support, shipping-consumer, orders-api), the black-box API
-# suite and the Pact contract verification, in parallel. The job ids "build" and "api-tests" are the required
-# status checks on main ("contract-tests" is added to them once it has run).
+# suite, the Pact contract verification and a k6 smoke, in parallel. The job ids "build" and "api-tests" are the
+# required status checks on main ("contract-tests" is added to them once it has run; "perf-smoke" is not required).
 name: CI
 
 on:
@@ -243,3 +243,69 @@ jobs:
               echo "No pact file at \`$pact\`: the consumer tests did not write one."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # k6 smoke (2 VUs, 1 minute) against its own docker compose stack, removed with "down -v" at the end: perf runs
+  # write orders that cannot be deleted, so they never share a database with anything else. A threshold breach
+  # makes k6 exit 99, which fails the job. Not a required check (yet).
+  perf-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build orders-api:local
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          tags: orders-api:local
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Start the compose stack
+        # --no-build: use the image built above (API on :8080, Postgres on host port 5433)
+        run: docker compose up -d --wait --wait-timeout 180 --no-build
+
+      - uses: grafana/setup-k6-action@v1
+        with:
+          k6-version: 2.4.0
+
+      - name: k6 smoke
+        env:
+          K6_WEB_DASHBOARD: "true"
+          K6_WEB_DASHBOARD_PORT: "-1" # no dashboard server, export only
+          K6_WEB_DASHBOARD_EXPORT: perf-tests/results/smoke.html
+        run: |
+          mkdir -p perf-tests/results
+          k6 run perf-tests/scenarios/smoke.js
+
+      # The JSON summary is the reliable artifact; k6 skips the HTML export when a run is too short
+      - name: Upload k6 results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: k6-smoke
+          path: perf-tests/results/
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: k6 results in the job summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ ! -f perf-tests/results/smoke.html ]; then
+            echo "::notice::No smoke.html: the k6 web dashboard skipped the export; the JSON summary is in the artifact."
+          fi
+          bash perf-tests/ci/job-summary.sh perf-tests/results/smoke-summary.json "k6 smoke" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: API logs
+        if: ${{ failure() }}
+        run: docker compose logs api
+
+      - name: Stop the compose stack
+        if: ${{ always() }}
+        run: docker compose down -v

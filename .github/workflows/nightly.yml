@@ -1,5 +1,6 @@
 # Nightly: the full API suite in containers mode (published as an Allure report with trend history on
-# GitHub Pages) and, in parallel, against the docker compose stack with a row-count check of its database.
+# GitHub Pages) and, in parallel, against the docker compose stack with a row-count check of its database, plus a
+# k6 load run on its own stack (HTML report published under /perf/ next to the Allure report).
 # schedule and workflow_dispatch only run from the default branch's copy of this file.
 name: Nightly
 
@@ -180,8 +181,84 @@ jobs:
         if: ${{ always() }}
         run: docker compose down -v
 
+  # k6 load (ramping arrival rate 5 -> 20 -> 50 iterations/s, about 6.5 minutes) on its own runner and its own
+  # compose stack: perf runs write orders that cannot be deleted, so they never touch the "compose" job's database
+  # or its row-count check. The HTML dashboard export is published under /perf/ by the report job.
+  perf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build orders-api:local
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          tags: orders-api:local
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Start the compose stack
+        run: docker compose up -d --wait --wait-timeout 180 --no-build
+
+      - uses: grafana/setup-k6-action@v1
+        with:
+          k6-version: 2.4.0
+
+      # Keep going on a threshold breach (exit 99) so the results are uploaded and published; failed at the end
+      - name: k6 load
+        id: k6
+        continue-on-error: true
+        env:
+          # Peak iterations/s (1 iteration = 3 requests). A GitHub runner has 4 vCPUs shared by the API, Postgres and
+          # k6, and each authenticated request costs about 65 ms of BCrypt CPU (README, "Capacity note"), so 5 it/s
+          # (15 req/s) is a conservative start; raise it once real runner numbers exist. Tune it here: the script
+          # default (perf-tests/lib/config.js) stays 8.
+          LOAD_PEAK: "5"
+          K6_WEB_DASHBOARD: "true"
+          K6_WEB_DASHBOARD_PORT: "-1" # no dashboard server, export only
+          K6_WEB_DASHBOARD_EXPORT: perf-tests/results/load.html
+        run: |
+          mkdir -p perf-tests/results
+          k6 run perf-tests/scenarios/load.js
+
+      - name: Upload k6 results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: k6-load
+          path: perf-tests/results/
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: k6 results in the job summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ ! -f perf-tests/results/load.html ]; then
+            echo "::notice::No load.html: the k6 web dashboard skipped the export; the JSON summary is in the artifact."
+          fi
+          bash perf-tests/ci/job-summary.sh perf-tests/results/load-summary.json "k6 load" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: API logs
+        if: ${{ failure() || steps.k6.outcome == 'failure' }}
+        run: docker compose logs api
+
+      - name: Stop the compose stack
+        if: ${{ always() }}
+        run: docker compose down -v
+
+      - name: Fail if k6 failed
+        if: ${{ steps.k6.outcome == 'failure' }}
+        run: |
+          echo "::error::k6 load failed (threshold crossed or script error); see the k6 step log and the k6-load artifact."
+          exit 1
+
   report:
-    needs: regression
+    needs: [regression, perf]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -258,6 +335,44 @@ jobs:
 
       - name: Generate the Allure report
         run: ./mvnw -B -ntp -Papi-tests -pl api-tests allure:report
+
+      # After the Allure report (which rewrites its output folder) and before the Pages upload. A missing k6 result
+      # never fails the report: the Allure report is still published.
+      - name: Download k6 results
+        id: k6
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: k6-load
+          path: perf-download
+
+      - name: Add the k6 report under /perf/
+        env:
+          PAGES_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          site=api-tests/target/site/allure-maven-plugin
+          {
+            echo "### Published reports"
+            echo "- Allure: $PAGES_URL/"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ ! -f perf-download/load.html ] && [ ! -f perf-download/load-summary.json ]; then
+            echo "::notice::No k6 results (artifact k6-load missing or empty): /perf/ is not published this run."
+            echo "- k6 load: not published this run (no k6 results)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          mkdir -p "$site/perf"
+          if [ -f perf-download/load-summary.json ]; then
+            cp perf-download/load-summary.json "$site/perf/load-summary.json"
+          fi
+          if [ -f perf-download/load.html ]; then
+            cp perf-download/load.html "$site/perf/index.html"
+          else
+            echo "::notice::No load.html (the k6 dashboard skipped the export); /perf/ links the JSON summary only."
+            printf '<!DOCTYPE html><meta charset="utf-8"><title>k6 load</title><p>No HTML dashboard this run. <a href="load-summary.json">k6 JSON summary</a></p>\n' \
+              > "$site/perf/index.html"
+          fi
+          ls -la "$site/perf"
+          echo "- k6 load: $PAGES_URL/perf/ (JSON: $PAGES_URL/perf/load-summary.json)" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-pages-artifact@v5
         with:

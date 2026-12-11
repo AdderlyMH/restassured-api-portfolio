@@ -57,6 +57,9 @@ allure-results/
 allure-report/
 .allure/
 
+### k6 (summaries and HTML dashboard exports) ###
+perf-tests/results/
+
 ### HTTP Client private env ###
 http-client.private.env.json
 
