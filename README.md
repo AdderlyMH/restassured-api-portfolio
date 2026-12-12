@@ -42,7 +42,7 @@ calls with plain-JDBC SQL assertions: rows, totals, stock, versions, rollback on
 concurrent orders never overselling, and SQL-seeded rows read back through the API.
 
 ```powershell
-# 1) Containers mode: the suite starts postgres:18 + orders-api:local itself (Docker only)
+# 1) Containers mode: the suite starts postgres:18.7 + orders-api:local itself (Docker only)
 docker compose build api
 .\mvnw.cmd -Papi-tests -pl api-tests -am verify
 
@@ -261,7 +261,7 @@ docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:lates
 
 **Updates:** [Dependabot](.github/dependabot.yml) opens grouped minor/patch PRs every Monday (America/Lima) for
 Maven (all modules), GitHub Actions, the Dockerfile and `docker-compose.yml`; majors come as separate PRs, and
-majors of Spring Boot, Flyway and allure-maven are ignored (decided by hand). Dependabot security updates and alerts
+majors of Spring Boot, Flyway and allure-maven are ignored (decided by hand). PostgreSQL majors are never taken from Dependabot: docker-compose.yml and both Testcontainers images (test-support, api-tests) pin the same exact 18.x tag, `PostgresImageConsistencyTest` fails the build if they differ, and a new major is a planned upgrade by hand. Dependabot security updates and alerts
 are enabled in the repository settings. A Dependabot PR is merged only when `build`, `api-tests`,
 `contract-tests` and `perf-smoke` pass. The base images are pinned to exact tags (`eclipse-temurin:25.0.5.1_2-jdk`/
 `-jre`, `postgres:18.7`) so Dependabot can propose new builds; the runtime stage also runs `apt-get upgrade` so

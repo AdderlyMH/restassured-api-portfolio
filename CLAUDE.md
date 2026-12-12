@@ -17,12 +17,12 @@ GitHub: `AdderlyMH/restassured-api-portfolio`, default branch `main`.
 | Component            | Version                                            |
 |----------------------|----------------------------------------------------|
 | Java                 | 25 (Oracle JDK, `maven.compiler.release=25`)       |
-| Maven                | 3.9.16 via Maven Wrapper 3.3.4 (`mvnw`, `mvnw.cmd`) |
+| Maven                | 3.10.3 via Maven Wrapper 3.3.4 (`mvnw`, `mvnw.cmd`) |
 | Spring Boot          | 4.2.0 (parent of the root pom)                     |
 | Spring Framework / Security / Data | 7.x / 7.2 / 4.2 (managed by Boot)    |
 | Hibernate ORM        | 7.4 (managed)                                      |
 | Jackson              | 3.x (`tools.jackson.*`, managed)                   |
-| PostgreSQL           | 18 (`postgres:18.7` in docker-compose.yml; Testcontainers code uses `postgres:18`) |
+| PostgreSQL           | 18, one exact tag everywhere: `postgres:18.7` (docker-compose.yml, `PostgresTestcontainersConfiguration`, api-tests `ApiEnvironment`; `PostgresImageConsistencyTest` enforces it). Majors only by hand |
 | Flyway               | 12.x (managed)                                     |
 | springdoc-openapi    | 3.2.1                                              |
 | Testcontainers       | 2.0.x (managed; artifacts `testcontainers-postgresql`, package `org.testcontainers.postgresql`) |
@@ -55,7 +55,7 @@ Spring Data's `PropertyReferenceException` is in `org.springframework.data.core`
   scan cannot resolve orders-api because of the local test-support SNAPSHOT; the SBOM scan is the complete one),
   Trivy on `orders-api:local` and `postgres:18.7`. Findings without a fix are listed in the README, never silenced.
 - Dependabot (`.github/dependabot.yml`): Maven (all module directories), github-actions, docker, docker-compose;
-  weekly Monday America/Lima, minor+patch grouped per ecosystem. **A Dependabot PR is merged only when `build`,
+  weekly Monday America/Lima, minor+patch grouped per ecosystem. PostgreSQL majors are never taken from Dependabot (ignore rule in the docker and docker-compose entries): a major is a planned, by-hand upgrade of compose, both Testcontainers constants and the docs together. **A Dependabot PR is merged only when `build`,
   `api-tests`, `contract-tests` and `perf-smoke` pass.**
 
 ## Modules
@@ -63,10 +63,10 @@ Spring Data's `PropertyReferenceException` is in `org.springframework.data.core`
 | Module          | Purpose |
 |-----------------|---------|
 | `/` (root pom)  | Parent pom (`packaging pom`, Spring Boot parent), dependency management, module list. |
-| `test-support`  | Shared test infrastructure: `PostgresTestcontainersConfiguration` (PostgreSQL 18 container wired via `@ServiceConnection`) and `TestUsers` (seeded credentials). Used as a test dependency. |
+| `test-support`  | Shared test infrastructure: `PostgresTestcontainersConfiguration` (`postgres:18.7` container wired via `@ServiceConnection`) and `TestUsers` (seeded credentials). Used as a test dependency. Its `PostgresImageConsistencyTest` (runs in plain `verify`) fails when docker-compose.yml, `PostgresTestcontainersConfiguration.POSTGRES_IMAGE` and api-tests' `ApiEnvironment.POSTGRES_IMAGE` differ or the compose tag is not exact. |
 | `shipping-consumer` | Pact consumer "shipping-service": plain Java client of orders-api (`java.net.http.HttpClient` + Jackson 3, package `org.example.shipping`). **No Spring, no test-support.** In the default reactor and **must stay listed before `orders-api`** in the root pom: its tests write the pact orders-api verifies in the same build (orders-api does not depend on it, so declaration order is the only thing that orders them; avoid `-T`). |
 | `orders-api`    | Spring Boot orders service: customers, products (with stock), orders and order items on PostgreSQL. |
-| `api-tests`     | Black-box REST Assured suite against orders-api over HTTP only. **Behind the Maven profile `api-tests`** (not in the default reactor). Test scope only; must not depend on `test-support` or any Spring artifact. |
+| `api-tests`     | Black-box REST Assured suite against orders-api over HTTP only. **Behind the Maven profile `api-tests`** (not in the default reactor). Test scope only; must not depend on `test-support` or any Spring artifact (so `ApiEnvironment.POSTGRES_IMAGE` is its own constant, `postgres:18.7`, checked by test-support's `PostgresImageConsistencyTest`). |
 | `perf-tests/`   | k6 performance tests (plain JavaScript, **not a Maven module**, not in the root pom or the Dockerfile). k6 2.4.0 (local install from the .msi, on PATH). |
 
 ### api-tests at a glance
@@ -75,7 +75,7 @@ Spring Data's `PropertyReferenceException` is in `org.springframework.data.core`
   `customers`, `products`, `orders`, `persistence` (tests); JSON Schemas (draft 2020-12) in
   `src/test/resources/schemas`.
 - Target: `BASE_URL` (system property or env var) points at a running API. Without it, `ApiEnvironmentExtension`
-  (via `@ApiTest`) starts `postgres:18` + the local image `orders-api:local` on one Testcontainers network,
+  (via `@ApiTest`) starts `postgres:18.7` + the local image `orders-api:local` on one Testcontainers network,
   once per run; it fails fast if the image is missing (`docker compose build api`). No `ImageFromDockerfile`:
   the Dockerfile uses BuildKit cache mounts.
 - `TestConfig` also exposes `jdbcUrl()`, `dbUsername()`, `dbPassword()` (container values, or `DB_URL`/
