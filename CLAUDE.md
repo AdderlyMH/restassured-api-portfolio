@@ -3,6 +3,9 @@
 API portfolio repo: Spring Boot services plus black-box REST Assured API test suites against them, and
 consumer-driven contract tests (Pact) between orders-api and a shipping consumer, and k6 performance tests.
 GitHub: `AdderlyMH/restassured-api-portfolio`, default branch `main`.
+README.md is the beginner-friendly front door (what it proves, measured results, step-by-step guide); the technical
+details live in `docs/` (`architecture.md`, `testing-guide.md`, `contract-tests.md`, `performance-tests.md`,
+`ci-and-nightly.md`, `dependency-and-security-policy.md`).
 
 ## Ground rules
 
@@ -46,14 +49,14 @@ Spring Data's `PropertyReferenceException` is in `org.springframework.data.core`
   the Boot property in the root pom (`postgresql.version`, `tomcat.version`, ...) or, for a library Boot does not
   manage, pin it in the root `dependencyManagement` through a property. Every override carries a comment with the
   advisory id(s) and the scan date, and is removed once Boot (or the dependency that brings it) catches up. List
-  each override in the README section "Dependency and security policy". Current overrides: `guava.version`
+  each override in `docs/dependency-and-security-policy.md` (section "Overrides"). Current overrides: `guava.version`
   (GHSA-xxph-c9ww-hj94) and `bouncycastle.version` (4 GHSAs), both only on the test classpath through Pact.
   Never take Flyway 13.x, allure-maven 3.x or a Spring Boot major without the owner.
 - **`groovy.version` 4.0.33 in orders-api stays** (Pact 4.7.7 needs Groovy 4; Boot manages 5.x); it is not a
   security override. k6 stays at 2.4.0.
-- Scanners (commands in the README): OSV-Scanner on the source and on a CycloneDX SBOM of all modules (the source
+- Scanners (commands in `docs/dependency-and-security-policy.md`): OSV-Scanner on the source and on a CycloneDX SBOM of all modules (the source
   scan cannot resolve orders-api because of the local test-support SNAPSHOT; the SBOM scan is the complete one),
-  Trivy on `orders-api:local` and `postgres:18.7`. Findings without a fix are listed in the README, never silenced.
+  Trivy on `orders-api:local` and `postgres:18.7`. Findings without a fix are listed in `docs/dependency-and-security-policy.md`, never silenced.
 - Dependabot (`.github/dependabot.yml`): Maven (all module directories), github-actions, docker, docker-compose;
   weekly Monday America/Lima, minor+patch grouped per ecosystem. PostgreSQL majors are never taken from Dependabot (ignore rule in the docker and docker-compose entries): a major is a planned, by-hand upgrade of compose, both Testcontainers constants and the docs together. **A Dependabot PR is merged only when `build`,
   `api-tests`, `contract-tests` and `perf-smoke` pass.**
@@ -92,7 +95,7 @@ Spring Data's `PropertyReferenceException` is in `org.springframework.data.core`
   Tables: `customer`, `product`, `orders`, `order_item`. Returns `Db.CustomerRow`/`ProductRow`/`OrderRow`/
   `OrderItemRow` (NUMERIC -> `BigDecimal`, TIMESTAMPTZ -> `Instant`), count helpers, `insertProduct(...)`.
   Every query is an Allure step with its result attached.
-- Data strategy: unique data plus a watermark cleanup, never TRUNCATE (BASE_URL mode shares the compose
+- Data strategy (reader-facing version: `docs/testing-guide.md#data-strategy`): unique data plus a watermark cleanup, never TRUNCATE (BASE_URL mode shares the compose
   database and its V2 seed). `TestRun` (root store of `ApiEnvironmentExtension`) has `DbGuard` record max(id)/
   count(*) of the 4 tables and a snapshot of the seeded products (price, stock) and the orders of alice/bob at
   startup; after the last test it deletes rows above the watermark (orders -> product -> customer; order_item
