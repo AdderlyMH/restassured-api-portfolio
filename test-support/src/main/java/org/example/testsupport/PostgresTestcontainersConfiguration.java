@@ -14,7 +14,11 @@ import org.testcontainers.utility.DockerImageName;
 @TestConfiguration(proxyBeanMethods = false)
 public class PostgresTestcontainersConfiguration {
 
-    public static final DockerImageName POSTGRES_IMAGE = DockerImageName.parse("postgres:18");
+    /**
+     * Same exact tag as docker-compose.yml and api-tests' {@code ApiEnvironment.POSTGRES_IMAGE}
+     * (api-tests may not depend on this module); {@code PostgresImageConsistencyTest} checks all three.
+     */
+    public static final DockerImageName POSTGRES_IMAGE = DockerImageName.parse("postgres:18.7");
 
     @Bean
     @ServiceConnection

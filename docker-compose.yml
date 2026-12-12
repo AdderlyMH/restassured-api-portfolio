@@ -2,8 +2,10 @@ name: restassured-api-portfolio
 
 services:
   postgres:
-    # Exact minor tag (same major 18) so Dependabot (docker-compose ecosystem) proposes new PostgreSQL releases
-    image: postgres:19.0
+    # Exact tag within major 18: Dependabot proposes new 18.x releases only. Majors are upgraded by hand because the
+    # data directory format changes. Must equal the Testcontainers images (test-support PostgresTestcontainersConfiguration,
+    # api-tests ApiEnvironment); PostgresImageConsistencyTest fails the build when they differ.
+    image: postgres:18.7
     environment:
       POSTGRES_DB: orders
       POSTGRES_USER: orders

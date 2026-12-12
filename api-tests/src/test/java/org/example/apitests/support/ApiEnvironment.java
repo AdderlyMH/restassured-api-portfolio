@@ -17,7 +17,9 @@ import java.util.List;
 final class ApiEnvironment implements AutoCloseable {
 
     static final String API_IMAGE = "orders-api:local";
-    static final String POSTGRES_IMAGE = "postgres:18";
+    // Same exact tag as docker-compose.yml and test-support's PostgresTestcontainersConfiguration (this module may not
+    // depend on test-support); PostgresImageConsistencyTest in test-support fails the build when they differ.
+    static final String POSTGRES_IMAGE = "postgres:18.7";
 
     private static final String DB_NAME = "orders";
     private static final String DB_ALIAS = "postgres";

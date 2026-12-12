@@ -74,6 +74,11 @@ updates:
       docker-minor-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+    ignore:
+      # A PostgreSQL major needs a planned upgrade (data directory format) of compose, Testcontainers and the docs
+      # together; no Dockerfile uses postgres today, this keeps it that way if one ever does
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
 
   # docker-compose.yml images (postgres, pinned to an exact minor tag)
   - package-ecosystem: "docker-compose"
@@ -90,3 +95,8 @@ updates:
       docker-compose-minor-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+    ignore:
+      # A PostgreSQL major needs a planned upgrade (data directory format) of compose, the Testcontainers images in
+      # test-support and api-tests, and the docs together: decided by hand, never from Dependabot
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
