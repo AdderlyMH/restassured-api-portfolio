@@ -7,7 +7,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.2.0</version>
+        <version>4.2.1</version>
         <relativePath/>
     </parent>
 
@@ -31,9 +31,9 @@
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
-        <springdoc.version>3.2.1</springdoc.version>
+        <springdoc.version>3.3.0</springdoc.version>
         <!-- Also overrides the REST Assured version Spring Boot manages, so the BOM import below wins -->
-        <rest-assured.version>7.0.0</rest-assured.version>
+        <rest-assured.version>7.0.1</rest-assured.version>
         <allure.version>2.35.6</allure.version>
         <pact.version>4.7.7</pact.version>
         <!-- Security overrides (OSV-Scanner, 2026-12-11). Spring Boot does not manage these libraries, so they are
